@@ -54,7 +54,8 @@ def profile_for(helper, version):
     profiles = json.loads((Path(helper) / 'compatibility.json').read_text())
     profile = next((p for p in profiles if p.get('version') == version
                     and p.get('platform') == 'darwin-arm64'), None)
-    if profile is None or not isinstance(profile.get('renderer'), dict):
+    if profile is None or not (isinstance(profile.get('renderer'), dict) or
+            (profile.get('renderer') is None and profile.get('rendererStrategy') == 'unmodified-for-measurement')):
         raise ValueError('No reviewed renderer profile for this Codex version.')
     return profile
 
@@ -76,6 +77,14 @@ def patched_renderer(original, spec):
 
 def renderer_plan(extension, profile, installed_state, restore=False):
     spec = profile['renderer']
+    if spec is None:
+        if profile.get('rendererStrategy') != 'unmodified-for-measurement':
+            raise ValueError('Unreviewed renderer strategy.')
+        if installed_state and installed_state.get('renderer') is not None:
+            raise ValueError('An unexpected renderer backup is tracked.')
+        if read_optional(inside(extension, BACKUP)) is not None:
+            raise ValueError('An unrelated renderer backup already exists.')
+        return {}, None, True
     if (not str(spec.get('path', '')).startswith('webview/assets/')
             or not str(spec.get('path', '')).endswith('.js')
             or not all(re.fullmatch(r'[a-f0-9]{64}', str(spec.get(k, '')))

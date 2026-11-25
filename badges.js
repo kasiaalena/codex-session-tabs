@@ -1,10 +1,17 @@
 'use strict';
 
 const vscode = require('vscode');
+const path = require('node:path');
 
 async function prepareBadges(context) {
   const codex = vscode.extensions.getExtension('openai.chatgpt');
-  const destination = vscode.Uri.joinPath(context.globalStorageUri, 'status-icons');
+  // Local UI storage can use a virtual user-data scheme whose provider is not
+  // available to a cold extension host. Preserve nonlocal/authority URIs.
+  const storage = context.globalStorageUri;
+  const localStorage = process.platform === 'darwin' && !vscode.env.remoteName
+    && storage.scheme === 'vscode-userdata' && !storage.authority && path.isAbsolute(storage.fsPath)
+    ? vscode.Uri.file(storage.fsPath) : storage;
+  const destination = vscode.Uri.joinPath(localStorage, 'status-icons');
   await vscode.workspace.fs.createDirectory(destination);
   const icons = {};
   for (const [theme, file, border] of [
@@ -19,7 +26,7 @@ async function prepareBadges(context) {
     await vscode.workspace.fs.writeFile(uri, Buffer.from(svg));
     // globalStorageUri uses the virtual vscode-userdata scheme. The renderer
     // needs a real file URI for a tab icon; otherwise it silently shows no icon.
-    icons[theme] = vscode.Uri.file(uri.fsPath);
+    icons[theme] = uri.scheme === 'file' ? vscode.Uri.file(uri.fsPath) : uri;
   }
   return icons;
 }

@@ -9,7 +9,38 @@ ROOT = Path(__file__).resolve().parent.parent
 LEGACY_BRIDGE = '58e379627717ccb9e20862cc40ab1e7879919e328c9fc9a92a36629562b9bfd1'
 
 
-def patch_native(original):
+def patch_new_native(original):
+    text = original.decode('utf-8')
+    bridge = 'require("./session-tabs-native.cjs")'
+    replacements = [
+        ('await this.initializeWebview(r.webview,"panel",r.onDidDispose,()=>{this.onPanelReady(r)}),i!=null&&(async()=>{',
+         f'await {bridge}.attach(this,r,t.uri,i),await {bridge}.initializePanel(this,r,()=>this.initializeWebview(r.webview,"panel",r.onDidDispose,()=>{{this.onPanelReady(r)}})),i!=null&&(async()=>{{'),
+        ('async handleMessage(t,r){switch(r.type){case"ready":case"request-app-server-state":break;',
+         f'async handleMessage(t,r){{{bridge}.observe(this,t,r);switch(r.type){{case"ready":case"request-app-server-state":break;'),
+        ('async createNewPanel(){let t=gq("/extension/panel/new"),',
+         f'async createNewPanel(){{if(await {bridge}.openFreshPanel(this))return;let t={bridge}.freshPanelUri(gq("/extension/panel/new")),'),
+        ('case"navigate-in-new-editor-tab":{let n=gq(r.path);',
+         f'case"navigate-in-new-editor-tab":{{if(r.path==="/extension/panel/new"&&await {bridge}.openFreshPanel(this,t,r.replaceCurrentEditor))break;let n={bridge}.freshPanelUri(gq(r.path));'),
+        ('startup:{reach:l=>n.handleStartupPhase(l)}',
+         f'startup:{{reach:l=>{{n.handleStartupPhase(l),{bridge}.startupPhase(this,t,l)}}}}'),
+        ('t.html=await I$(this.extensionUri,t,this.webviewMetaTags(t)),s.start()',
+         f't.html=await I$(this.extensionUri,t,this.webviewMetaTags(t)),{bridge}.watchPanelStartup(t,s)'),
+        ('r.title=Nut(u.get(i))', f'{bridge}.nativeTitle(this,r,Nut(u.get(i)))'),
+        ('appServerManagers:this.hostedManager', f'appServerManagers:{bridge}.hostedManagers(this.hostedManager,t,ce)'),
+    ]
+    for anchor, _ in replacements:
+        if text.count(anchor) != 1:
+            raise ValueError('Codex editor structure does not match this adapter.')
+    for anchor, replacement in replacements:
+        text = text.replace(anchor, replacement)
+    return text.encode('utf-8')
+
+
+def patch_native(original, version='26.1021.22027'):
+    if version == '26.1117.31558':
+        return patch_new_native(original)
+    if version != '26.1021.22027':
+        raise ValueError('Unsupported native adapter version.')
     text = original.decode('utf-8')
     attach_anchor = 'i!=null&&this.registerOnDidDisposeForWebviewPanel(r,i),await this.initializeWebview(r.webview,"panel",r.onDidDispose,()=>{this.onPanelReady(r)})'
     message_anchor = 'async handleMessage(e,r){switch(r.type){case"ready":break;'
@@ -40,9 +71,9 @@ def run():
     package = json.loads(inside(extension, 'package.json').read_text())
     if package.get('publisher', '').lower() != 'openai' or package.get('name') != 'chatgpt':
         raise ValueError('Refusing to modify an unrelated extension.')
-    if package.get('version') != '26.1021.22027':
-        raise ValueError(f"Unsupported Codex version {package.get('version')}; no files changed.")
     profile = profile_for(ROOT, package['version'])
+    if profile.get('runtimeVerified') is False and not (args.check or args.restore):
+        raise ValueError('Pending candidate: only an isolated measurement is allowed.')
     source = inside(extension, 'out/extension.js')
     backup = inside(extension, 'out/extension.js.before-session-tabs')
     manifest = inside(extension, 'out/session-tabs-backup.json')
@@ -83,14 +114,15 @@ def run():
         print('Original Codex editor and renderer restored. Reload the VS Code window to activate them.')
         return
 
-    patched = patch_native(original)
+    patched = patch_native(original, package['version'])
     if profile.get('patchedSourceSha256') and digest(patched) != profile['patchedSourceSha256']:
         raise ValueError('Patched editor checksum does not match the reviewed profile.')
     if args.check:
         up_to_date = bool(state and current == patched and bridge_current == bridge_source and renderer_current)
         print(json.dumps({'version': package['version'], 'compatible': True,
                           'alreadyInstalled': state is not None, 'upToDate': up_to_date,
-                          'rendererFixInstalled': bool(state and state.get('renderer') and renderer_current)}))
+                          'rendererFixInstalled': bool(state and state.get('renderer') and renderer_current),
+                          'runtimeVerified': profile.get('runtimeVerified') is not False}))
         return
 
     result = {'version': package['version'], 'originalSha256': digest(original),

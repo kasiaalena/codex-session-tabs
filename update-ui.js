@@ -58,8 +58,20 @@ async function latestStable(profiles, helper, signal) {
   return { ...result, supported: profiles.at(-1).version };
 }
 
+function previewNotice(profile) {
+  if (profile?.preview !== true) return '';
+  return t(profile.runtimeVerified === true ? 'update.previewNotice' : 'update.previewPending');
+}
+
+function confirmationMessage(version, restoring, profile) {
+  const message = t(restoring ? 'update.confirmRestore' : 'update.confirmInstall', { version });
+  const previewText = previewNotice(profile);
+  return previewText ? `${message} ${previewText}` : message;
+}
+
 function activateUpdates(context, output, isBusy) {
-  const profiles = require('./compatibility.json');
+  const allProfiles = require('./compatibility.json');
+  const profiles = allProfiles.filter(profile => profile.runtimeVerified !== false);
   const helper = context.extensionPath;
   const storage = path.join(context.globalStorageUri.fsPath, 'updates');
   const testMode = context.extensionMode === vscode.ExtensionMode.Test;
@@ -158,7 +170,7 @@ function activateUpdates(context, output, isBusy) {
     confirmInstall: async (version, restoring) => {
       const action = restoring ? t('action.restore') : t('action.install');
       return await vscode.window.showWarningMessage(
-        t(restoring ? 'update.confirmRestore' : 'update.confirmInstall', { version }),
+        confirmationMessage(version, restoring, profileFor(profiles, version)),
         { modal: true }, action) === action;
     },
   });
@@ -209,14 +221,18 @@ function activateUpdates(context, output, isBusy) {
       }
       last = pendingReload ? { status: 'reload-required', version: pendingReload,
         message: t('health.reload') }
-        : await inspectInstalled(vendor?.extensionPath, profiles, helper);
+        : await inspectInstalled(vendor?.extensionPath, allProfiles, helper);
+      const previewText = previewNotice(profileFor(allProfiles, last.version));
+      if (previewText) last = { ...last, message: `${last.message} ${previewText}` };
       if (disposed) return last;
-      bar.text = `$(shield) Codex Tabs${last.status === 'ready' ? '' : ' $(warning)'}`;
+      bar.text = `$(shield) Codex Tabs${last.status === 'ready' ? '' : last.status === 'runtime-unverified' ? ' $(info)' : ' $(warning)'}`;
       bar.tooltip = last.message;
       bar.show();
       if (notice !== last.status && context.extensionMode === vscode.ExtensionMode.Production) {
         notice = last.status;
-        if (!['ready', 'reload-required'].includes(last.status)) {
+        if (last.status === 'runtime-unverified') {
+          vscode.window.showInformationMessage(last.message);
+        } else if (!['ready', 'reload-required'].includes(last.status)) {
           vscode.window.showWarningMessage(t('update.canRestore', { message: last.message }), t('action.restoreCodex'))
             .then(action => { if (action) return safe(async () => {
               if (await manager.recovery()) return run(true);
@@ -236,8 +252,14 @@ function activateUpdates(context, output, isBusy) {
     vscode.commands.registerCommand('codexSessionTabs.restoreCodex', safe(() => run(true))),
     vscode.commands.registerCommand('codexSessionTabs.updateStatus', async () => {
       const state = await check();
+      if (state.status === 'runtime-unverified') {
+        await vscode.window.showInformationMessage(state.message);
+        return state;
+      }
       const checkLabel = t('action.checkUpdate'), restoreLabel = t('action.restore');
-      const action = await vscode.window.showInformationMessage(state.message, checkLabel, restoreLabel);
+      const showStatus = ['ready', 'reload-required'].includes(state.status)
+        ? vscode.window.showInformationMessage : vscode.window.showWarningMessage;
+      const action = await showStatus(state.message, checkLabel, restoreLabel);
       if (action === checkLabel) return safe(() => run(false))();
       if (action === restoreLabel) return safe(() => run(true))();
       return state;
@@ -250,4 +272,4 @@ function activateUpdates(context, output, isBusy) {
   return { manager, check, get status() { return last; } };
 }
 
-module.exports = { activateUpdates, runChild, latestStable };
+module.exports = { activateUpdates, runChild, latestStable, previewNotice, confirmationMessage };

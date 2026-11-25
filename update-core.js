@@ -64,6 +64,8 @@ async function inspectInstalled(folder, profiles, helper) {
         return { status: 'changed', version: pkg.version, message: t('health.rendererChanged') };
       }
     }
+    if (profile.runtimeVerified === false) return { status: 'runtime-unverified', version: pkg.version,
+      message: t('health.runtimeUnverified', { version: pkg.version }) };
     return { status: 'ready', version: pkg.version, message: t('health.ready', { version: pkg.version }) };
   } catch { return { status: 'changed', version: pkg.version, message: t('health.damaged') }; }
 }
@@ -127,7 +129,8 @@ class UpdateManager {
   async recovery() {
     try {
       const receipt = JSON.parse(await fs.readFile(this.receiptPath, 'utf8'));
-      if (!/^[a-f0-9]{64}$/.test(receipt.sha256) || !profileFor(this.profiles, receipt.version)
+      const profile = profileFor(this.profiles, receipt.version);
+      if (!/^[a-f0-9]{64}$/.test(receipt.sha256) || !profile || profile.runtimeVerified === false
         || receipt.helper !== await helperHash(this.helper)) return undefined;
       const file = path.join(this.storage, `${receipt.sha256}.vsix`);
       if (await hashFile(file) !== receipt.sha256) return undefined;
@@ -139,6 +142,7 @@ class UpdateManager {
       if (this.isBusy()) throw new Error(t('update.waitForReplies'));
       const profile = profileFor(this.profiles, version);
       if (!profile) throw new Error(t('update.unsupported', { version }));
+      if (profile.runtimeVerified === false) throw new Error(t('update.pending'));
       const build = await helperHash(this.helper);
       const job = await fs.mkdtemp(path.join(this.storage, 'job-'));
       try {

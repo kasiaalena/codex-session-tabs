@@ -90,6 +90,8 @@ def tree_digest(folder):
 
 
 def prepare(vsix, destination, helper, profile):
+    if profile.get('runtimeVerified') is False:
+        raise ValueError('Pending candidate: use an isolated runtime measurement before packaging.')
     vsix, destination, helper = map(Path, (vsix, destination, helper))
     if digest(vsix) != profile['vsixSha256']:
         raise ValueError('Official package checksum mismatch; nothing installed.')

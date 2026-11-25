@@ -112,6 +112,7 @@ class SessionsProvider {
     this.context = context;
     this.output = output;
     this.kind = kind;
+    this.openRows = new Map();
     this.events = new vscode.EventEmitter();
     this.onDidChangeTreeData = this.events.event;
     this.error = undefined;
@@ -125,6 +126,18 @@ class SessionsProvider {
   async list() {
     return (await listSessions({ folders: this.folders, scope: this.scope }))
       .map(row => ({ ...row, title: titles?.titleFor(row.id, row.title) || row.title }));
+  }
+  getParent() { return undefined; }
+  stableOpenRows(rows) {
+    const next = new Map();
+    for (const data of rows) {
+      const row = this.openRows.get(data.key) || {};
+      for (const key of Object.keys(row)) delete row[key];
+      Object.assign(row, data);
+      next.set(row.key, row);
+    }
+    this.openRows = next;
+    return [...next.values()];
   }
   async getChildren() {
     try {
@@ -141,13 +154,13 @@ class SessionsProvider {
         return sessions.filter(row => !ids.has(row.id));
       }
       const metadata = new Map(sessions.map(row => [row.id, row]));
-      return tabs.map(row => ({ ...metadata.get(row.id), ...row, title: metadata.get(row.id)?.title || row.title }));
+      return this.stableOpenRows(openTabs().map(row => ({ ...metadata.get(row.id), ...row, title: metadata.get(row.id)?.title || row.title })));
     } catch (error) {
       this.error = error.message;
       if (this.lastError !== error.message) this.output.appendLine(error.stack || String(error));
       this.lastError = error.message;
       this.updateDescription?.();
-      return this.kind === 'open' ? openTabs() : [];
+      return this.kind === 'open' ? this.stableOpenRows(openTabs()) : [];
     }
   }
   getTreeItem(session) {
@@ -175,6 +188,34 @@ function activate(context) {
   const history = new SessionsProvider(context, output, 'history');
   const tree = vscode.window.createTreeView(VIEW, { treeDataProvider: provider, showCollapseAll: false });
   const historyTree = vscode.window.createTreeView('codexSessionTabs.history', { treeDataProvider: history, showCollapseAll: false });
+  let disposed = false;
+  let selectionPending = false;
+  let selectionJob;
+  const activeKey = () => openTabs().find(row => row.tab === vscode.window.tabGroups.activeTabGroup?.activeTab)?.key;
+  const syncSelection = () => {
+    selectionPending = true;
+    if (selectionJob || disposed) return;
+    // Serialize reveal promises: an older request must not finish after the latest one.
+    selectionJob = Promise.resolve().then(async () => {
+      while (selectionPending && !disposed) {
+        selectionPending = false;
+        const key = activeKey();
+        if (!key || !tree.visible || typeof tree.reveal !== 'function'
+          || (tree.selection?.length === 1 && tree.selection[0].key === key)) continue;
+        const rows = await provider.getChildren();
+        if (disposed || !tree.visible) continue;
+        if (activeKey() !== key) { selectionPending = true; continue; }
+        const row = rows.find(row => row.key === key);
+        if (row) await tree.reveal(row, { select: true, focus: false });
+      }
+    }).catch(error => {
+      if (!disposed) output.appendLine(t('log.selectionFailed', { message: errorText(error) }));
+    }).finally(() => {
+      selectionJob = undefined;
+      if (selectionPending && !disposed) syncSelection();
+    });
+  };
+
   provider.updateDescription = () => {
     tree.description = String(openTabs().length);
   };
@@ -184,12 +225,20 @@ function activate(context) {
   };
   provider.updateDescription();
   history.updateDescription();
-  const render = () => { provider.refresh(); history.refresh(); provider.updateDescription(); readTracker?.update(); };
+  const render = () => { provider.refresh(); history.refresh(); provider.updateDescription(); readTracker?.update(); syncSelection(); };
   const titleOptions = {
+    runningIcon: new vscode.ThemeIcon('loading~spin'),
     openTabs,
     isActive: id => readableActiveTab()?.id === id,
   };
-  titleOptions.iconsReady = prepareBadges(context).then(icons => { titleOptions.icons = icons; }, error => output.appendLine(t('log.iconsFailed', { message: errorText(error) })));
+  context.subscriptions.push({ dispose() { disposed = true; } });
+  // Auxiliary icons must never prevent attaching or mounting the chat itself.
+  titleOptions.iconsReady = prepareBadges(context).then(icons => {
+    if (disposed) return;
+    titleOptions.icons = icons;
+    titles?.applyUI();
+    render();
+  }, error => { if (!disposed) output.appendLine(t('log.iconsFailed', { message: errorText(error) })); });
   titles = new Titles(context, () => listSessions(), render, output, titleOptions);
   const updates = activateUpdates(context, output, () => [...titles.turns.values()].some(turn => turn.phase === 'started'));
   readTracker = createReadTracker(() => {

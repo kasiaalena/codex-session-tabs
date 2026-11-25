@@ -11,5 +11,19 @@
       "originalSha256": "9852ece5b9a25906b654fa8cccd77873105fe1b88556b141fc35dc4062511629",
       "patchedSha256": "22fc5ac2edfc71c3e544a083f00e4f05bbab91465aa413fdcead258f0b00fe9c"
     }
+  },
+  {
+    "version": "26.1117.31558",
+    "platform": "darwin-arm64",
+    "url": "https://marketplace.visualstudio.com/_apis/public/gallery/publishers/OpenAI/vsextensions/chatgpt/26.1117.31558/vspackage?targetPlatform=darwin-arm64",
+    "vsixSha256": "73d8f3c5c8c335b503e5818116be54c82f1308785594bbb1255103cd400d882e",
+    "sourceSha256": "5ca585366d43ce982a2782424a5508d44ef713bf9176631ce5914ae2a1a0b347",
+    "patchedSourceSha256": "45189d09c22227ecea854de389f0427c0bd84af51db4752421fff8ae6f6d266f",
+    "renderer": null,
+    "rendererStrategy": "unmodified-for-measurement",
+    "runtimeVerified": false,
+    "liveTurnVerified": false,
+    "backgroundReadyBeforeSelectionVerified": false,
+    "preview": true
   }
 ]

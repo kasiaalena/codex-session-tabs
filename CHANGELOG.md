@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.4 – Preview, in preparation
+
+- Bind new conversations created through panel-scoped hosted RPC without changing callback/capability ownership, returned results or native errors; retain the legacy message path.
+- Add top-tab running icons with unread/original priority and immediate completion fallback when badge preparation is delayed or fails.
+- Synchronize the selected Open sessions row from the active top Codex tab without taking editor focus, including group changes and delayed reveals.
+- Require VS Code 1.148.0 or newer. Keep the new exact public artifact pending; development-build observations do not approve it.
+- Diagnose an intact pending adapter only after all applicable file checks; show an informational notice without Restore. Missing adapters, changed files and unknown versions remain warnings. Installation and recovery gates remain closed for the pending profile.
+
+- Add a guarded compatibility candidate for Codex 26.1117.31558. The exact public build remains pending isolated interface verification; candidate installation and recovery stay blocked. The existing approved 26.1021.22027 profile is preserved.
+- Protect companion tab titles from late native title updates and detached-panel callbacks.
+- Bind tabs without waiting for badge preparation; refresh their unread icons when preparation finishes.
+- Use the local file provider for macOS user-data badge storage while preserving remote and custom providers.
+- Explain pending and limited Preview verification in English and Russian. Existing history parsing, Marketplace transfer/decompression limits and language verification requirements remain intact.
+
 ## 0.4.3 — Preview
 
 - Show a spinning indicator in the open-sessions sidebar while a reply is running, followed by the existing orange completion dot for background replies.
@@ -69,3 +83,5 @@
 Tested on macOS arm64 with VS Code 1.145.0 and the official Codex extension
 26.1021.22027. Automatic titles and completion indicators require the included
 version-specific, reversible adapter.
+
+Last modified: 2026-11-25 17:34 MSK.

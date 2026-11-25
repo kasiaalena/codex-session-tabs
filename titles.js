@@ -21,6 +21,9 @@ function compactTitle(value) {
 
 function sameIcon(actual, expected) {
   if (actual === expected) return true;
+  if (typeof actual?.id === 'string' && typeof expected?.id === 'string') {
+    return actual.id === expected.id && actual.color?.id === expected.color?.id;
+  }
   return Boolean(actual?.light && actual?.dark && expected?.light && expected?.dark
     && actual.light.toString() === expected.light.toString()
     && actual.dark.toString() === expected.dark.toString());
@@ -128,7 +131,6 @@ class Titles {
     return this.persistence;
   }
   async attach(binding) {
-    if (this.options.iconsReady) await this.options.iconsReady;
     const id = UUID.test(binding.id || '') ? binding.id : this.identities.get(binding.key);
     this.bindings.set(binding.key, { ...binding, id });
     if (id) this.identities.set(binding.key, id);
@@ -153,6 +155,7 @@ class Titles {
     if (phase === 'started') {
       if (turnId && previous?.phase === 'completed' && previous.turnId === turnId) return;
       this.turns.set(id, nextState());
+      this.applyUI();
       this.changed();
       return;
     }
@@ -224,11 +227,17 @@ class Titles {
   applyUI() {
     let changed = false;
     for (const binding of this.bindings.values()) {
-      const unread = this.unread.has(binding.id);
-      const repaint = unread && binding.getIcon && !sameIcon(binding.getIcon(), this.options.icons);
-      if (binding.setUnread && (binding.lastUnread !== unread || repaint) && (!unread || this.options.icons)) {
-        binding.lastUnread = unread;
-        binding.setUnread(unread, this.options.icons);
+      const selectedIcon = this.isRunning(binding.id) ? this.options.runningIcon
+        : this.unread.has(binding.id) ? this.options.icons : undefined;
+      const status = selectedIcon ? (this.isRunning(binding.id) ? 'running' : 'unread') : 'original';
+      const repaint = selectedIcon && binding.getIcon && !sameIcon(binding.getIcon(), selectedIcon);
+      if (binding.setUnread && (binding.lastRenderedStatus !== status
+        || !sameIcon(binding.lastRenderedIcon, selectedIcon) || repaint)) {
+        // The bridge's historic setUnread name controls presentation only.
+        // A missing orange SVG must restore the original icon, never freeze a spinner.
+        binding.setUnread(Boolean(selectedIcon), selectedIcon);
+        binding.lastRenderedStatus = status;
+        binding.lastRenderedIcon = selectedIcon;
         changed = true;
       }
       const fallback = this.drafts.get(binding.key)?.title || binding.placeholder || t('draft.fallback');

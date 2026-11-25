@@ -5,6 +5,7 @@
 const vscode = require('vscode');
 const { randomUUID } = require('node:crypto');
 const entries = new WeakMap();
+const disposedPanels = new WeakSet();
 const controllers = new WeakMap();
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -95,6 +96,7 @@ async function attach(owner, panel, uri, initialId) {
   entries.set(webview, entry);
   panel.onDidDispose(() => {
     entry.disposed = true;
+    disposedPanels.add(panel);
     for (const subscription of entry.subscriptions) subscription.dispose();
     entries.delete(webview);
     vscode.commands.executeCommand('codexSessionTabs.nativeClosed', key).then(undefined, () => {});
@@ -110,6 +112,7 @@ async function attach(owner, panel, uri, initialId) {
       setUnread(unread, icons) { if (!entry.disposed) panel.iconPath = unread ? icons : originalIcon; },
       rename(id, name) { return controller(owner).rename(id, name); },
     });
+    entry.companionManaged = restored != null && typeof restored === 'object';
     if (restored?.id && UUID.test(restored.id)) {
       entry.id = restored.id;
       // New-panel resources keep their own stable URI. Restore their actual
@@ -122,6 +125,97 @@ async function attach(owner, panel, uri, initialId) {
   } catch {
     // Removing the companion extension leaves the original Codex editor usable.
   }
+}
+
+function nativeTitle(_owner, panel, title) {
+  if (disposedPanels.has(panel)) return;
+  const entry = entries.get(panel.webview);
+  // The companion owns both automatic and explicit titles. A late native
+  // preview must not replace a shortened label or a manual name.
+  if (!entry?.companionManaged) panel.title = title;
+}
+
+function bindIdentity(entry, id) {
+  if (!entry || entry.disposed || !UUID.test(id || '')) return;
+  if (entry.id === id) return;
+  const previous = entry.id;
+  entry.id = id;
+  vscode.commands.executeCommand('codexSessionTabs.nativeBind', { key: entry.key, id }).catch(() => {
+    // Permit a later authoritative callback to retry a failed companion command.
+    if (!entry.disposed && entry.id === id) entry.id = previous;
+  });
+}
+
+function observeCallback(callback, observe) {
+  return new Proxy(callback ?? (() => {}), {
+    apply(original, receiver, args) {
+      try { observe(...args); } catch { /* Auxiliary identity tracking never breaks native callbacks. */ }
+      return Reflect.apply(original, receiver, args);
+    },
+    get(original, property) {
+      if (property === 'dup' && typeof original.dup === 'function') {
+        return () => observeCallback(original.dup(), observe);
+      }
+      const value = Reflect.get(original, property, original);
+      return typeof value === 'function' ? value.bind(original) : value;
+    },
+  });
+}
+
+// Native hosted RPC bypasses the legacy mcp-request messages. The service below
+// belongs to one webview; each open result supplies a fresh native RpcTarget.
+// Never intercept the shared underlying conversation manager or decode raw RPC.
+function hostedManagers(service, webview, RpcTarget) {
+  const decorated = new WeakSet();
+  const decorate = result => {
+    const entry = entries.get(webview);
+    const manager = result?.status === 'ready' && result.manager;
+    if (!entry || entry.disposed || !manager || decorated.has(manager)) return result;
+    decorated.add(manager);
+    const epoch = (entry.hostedEpoch || 0) + 1;
+    entry.hostedEpoch = epoch;
+    let disposed = false, current;
+    const alive = () => !disposed && !entry.disposed && entries.get(webview) === entry && entry.hostedEpoch === epoch;
+    const previous = Object.getPrototypeOf(manager);
+    const prototype = Object.create(previous);
+    const start = manager.startConversation;
+    Object.defineProperty(prototype, 'startConversation', { value: function (request, options, ...rest) {
+      if (!options || typeof options !== 'object') return Reflect.apply(start, this, [request, options, ...rest]);
+      const operation = { id: undefined, conflict: false };
+      current = operation;
+      const accept = id => {
+        if (!alive() || current !== operation || operation.conflict || !UUID.test(id || '')) return;
+        if ((operation.id && operation.id !== id) || (entry.id && entry.id !== id)) { operation.conflict = true; return; }
+        operation.id = id;
+        bindIdentity(entry, id);
+      };
+      const settled = result => { if (result?.status === 'created') accept(result.conversationId); };
+      const wrapped = { ...options,
+        afterConversationCreated: observeCallback(options.afterConversationCreated, accept),
+        onFirstTurnReady: observeCallback(options.onFirstTurnReady, result => accept(result?.conversationId)),
+        onSettled: observeCallback(options.onSettled, settled),
+      };
+      const result = Reflect.apply(start, this, [request, wrapped, ...rest]);
+      // Observe without changing the returned promise, result or original error.
+      if (result && typeof result.then === 'function') result.then(value => { try { settled(value); } catch {} }, () => {});
+      else settled(result);
+      return result;
+    } });
+    const dispose = manager[Symbol.dispose];
+    if (typeof dispose === 'function') Object.defineProperty(prototype, Symbol.dispose, { value: function (...args) {
+      disposed = true;
+      return Reflect.apply(dispose, this, args);
+    } });
+    // RpcTarget instance properties are intentionally inaccessible over RPC.
+    // A per-instance prototype preserves both RPC dispatch and native private fields.
+    Object.setPrototypeOf(manager, prototype);
+    return result;
+  };
+  return new class extends RpcTarget {
+    openAccount(...args) { return Reflect.apply(service.openAccount, service, args); }
+    open(...args) { return decorate(Reflect.apply(service.open, service, args)); }
+    subscribe(host, callback) { return service.subscribe(host, observeCallback(callback, decorate)); }
+  }();
 }
 
 function startupPhase(_owner, webview, phase) {
@@ -170,9 +264,7 @@ function observe(_owner, webview, message) {
   if (!['turn/start', 'turn/steer', 'turn/addUserMessage'].includes(request?.method)) return;
   const id = request.params?.threadId;
   const entry = entries.get(webview);
-  if (!entry || !UUID.test(id || '') || entry.id === id) return;
-  entry.id = id;
-  vscode.commands.executeCommand('codexSessionTabs.nativeBind', { key: entry.key, id }).then(undefined, () => {});
+  bindIdentity(entry, id);
 }
 
-module.exports = { attach, observe, freshPanelUri, openFreshPanel, startupPhase, initializePanel, watchPanelStartup };
+module.exports = { hostedManagers, attach, observe, freshPanelUri, openFreshPanel, nativeTitle, startupPhase, initializePanel, watchPanelStartup };

@@ -106,5 +106,10 @@
   "command.rename": "Rename session",
   "command.refresh": "Refresh sessions",
   "command.scope": "Choose session scope",
-  "welcome": "No Codex tabs are open.\n[New chat](command:codexSessionTabs.new)\n[Open from history](command:codexSessionTabs.history)"
+  "welcome": "No Codex tabs are open.\n[New chat](command:codexSessionTabs.new)\n[Open from history](command:codexSessionTabs.history)",
+  "health.runtimeUnverified": "Codex {version} adapter files match this compatibility candidate. This exact public build still requires isolated interface verification; candidate installation and recovery remain blocked.",
+  "update.pending": "This candidate is available only for isolated verification.",
+  "update.previewPending": "Preview compatibility: verification of this public build is still pending.",
+  "update.previewNotice": "Preview compatibility: the interface and restored tabs were checked after selecting each tab. A real reply and background readiness before selection have not been verified for this public build.",
+  "log.selectionFailed": "Could not select the active session: {message}"
 }
