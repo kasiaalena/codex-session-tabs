@@ -28,6 +28,7 @@
     "onUri",
     "onCommand:codexSessionTabs.nativePanel",
     "onCommand:codexSessionTabs.nativeNewPanel",
+    "onCommand:codexSessionTabs.attach",
     "onCommand:codexSessionTabs.checkUpdate",
     "onCommand:codexSessionTabs.restoreCodex",
     "onCommand:codexSessionTabs.updateStatus",
@@ -43,6 +44,16 @@
   "extensionDependencies": [],
   "contributes": {
     "commands": [
+      {
+        "command": "codexSessionTabs.attach.en",
+        "title": "Attach tabs to installed Codex",
+        "category": "Codex"
+      },
+      {
+        "command": "codexSessionTabs.attach.ru",
+        "title": "Подключить вкладки к установленному Codex",
+        "category": "Codex"
+      },
       {
         "command": "codexSessionTabs.checkUpdate.en",
         "title": "Check and update Codex",
@@ -303,6 +314,14 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "codexSessionTabs.attach.en",
+          "when": "codexSessionTabs.uiLanguage == en"
+        },
+        {
+          "command": "codexSessionTabs.attach.ru",
+          "when": "codexSessionTabs.uiLanguage == ru"
+        },
         {
           "command": "codexSessionTabs.checkUpdate.en",
           "when": "codexSessionTabs.uiLanguage == en"

@@ -16,7 +16,16 @@ root=Path(sys.argv[1]);module_path=Path(sys.argv[2])
 spec=importlib.util.spec_from_file_location('update_package',module_path)
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 helper=root/'helper';(helper/'scripts').mkdir(parents=True)
-(helper/'scripts/native_adapter.py').write_text("from pathlib import Path\nimport sys\np=Path(sys.argv[-1])/'out'\n(p/'extension.js').write_text('patched')\n(p/'extension.js.before-session-tabs').write_text('source')\n(p/'session-tabs-native.cjs').write_text('bridge')\n(p/'session-tabs-backup.json').write_text('{}')\n")
+import types
+adapter=types.ModuleType('native_adapter')
+adapter.profile_for=lambda root, version: profile
+def stage(vendor, profile, helper):
+    base=vendor/'out'
+    for name,data in [('extension.js', 'patched'), ('extension.js.before-session-tabs', 'source'),
+                      ('session-tabs-native.cjs', 'bridge'), ('session-tabs-backup.json', '{}')]:
+        (base/name).write_text(data)
+adapter.apply_staged=stage
+sys.modules['native_adapter']=adapter
 sha=lambda data:hashlib.sha256(data).hexdigest()
 for case in ['valid','traversal','symlink','duplicate','alias','wrong-hash']:
     artifact=root/(case+'.vsix')
@@ -29,7 +38,7 @@ for case in ['valid','traversal','symlink','duplicate','alias','wrong-hash']:
             link=zipfile.ZipInfo('extension/link');link.external_attr=0o120777<<16;z.writestr(link,'../../outside')
         if case=='duplicate':z.writestr('extension/out/extension.js','source')
         if case=='alias':z.writestr('extension//out/extension.js','source')
-    profile={'version':'26.1021.22027','sourceSha256':sha(b'source'),'patchedSourceSha256':sha(b'patched'),'vsixSha256':sha(artifact.read_bytes()) if case!='wrong-hash' else 'bad'}
+    profile={'version':'26.1021.22027','managedInstallVerified':True,'sourceSha256':sha(b'source'),'patchedSourceSha256':sha(b'patched'),'vsixSha256':sha(artifact.read_bytes()) if case!='wrong-hash' else 'bad'}
     target=root/(case+'-prepared')
     if case=='valid':
         result=module.prepare(artifact,target,helper,profile)

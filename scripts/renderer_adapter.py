@@ -75,7 +75,7 @@ def patched_renderer(original, spec):
     return result
 
 
-def renderer_plan(extension, profile, installed_state, restore=False):
+def renderer_plan(extension, profile, installed_state, expected):
     spec = profile['renderer']
     if spec is None:
         if profile.get('rendererStrategy') != 'unmodified-for-measurement':
@@ -93,9 +93,8 @@ def renderer_plan(extension, profile, installed_state, restore=False):
     asset = inside(extension, spec['path'])
     backup = inside(extension, BACKUP)
     tracked = installed_state.get('renderer') if installed_state else None
-    if restore and tracked is None:
-        return {}, None, True
     current, saved = read_optional(asset), read_optional(backup)
+    expected.update({asset: current, backup: saved})
     if current is None:
         raise ValueError('The reviewed renderer asset is missing.')
     if tracked is not None:
@@ -109,11 +108,9 @@ def renderer_plan(extension, profile, installed_state, restore=False):
     else:
         if digest(current) != spec['originalSha256']:
             raise ValueError('Untracked renderer changes exist; refusing to overwrite them.')
-        if saved is not None and saved != current:
+        if saved is not None:
             raise ValueError('An unrelated renderer backup already exists.')
         original = current
-    if restore:
-        return {asset: original, backup: None}, None, True
     patched = patched_renderer(original, spec)
     state = {'path': spec['path'], 'backupPath': BACKUP,
              'originalSha256': spec['originalSha256'], 'patchedSha256': spec['patchedSha256'],
@@ -134,9 +131,11 @@ def _atomic_write(file, value, mode=0o644):
         temporary.unlink(missing_ok=True)
 
 
-def transact(changes):
+def transact(changes, expected=None):
     """Write preflighted bytes and roll back only writes still owned by us."""
     before = {file: read_optional(file) for file in changes}
+    if expected is not None and any(read_optional(file) != value for file, value in expected.items()):
+        raise ValueError('Adapter target changed before installation.')
     modes = {file: (stat.S_IMODE(file.stat().st_mode) & 0o777 if before[file] is not None else 0o644)
              for file in changes}
     written = {}
@@ -151,6 +150,12 @@ def transact(changes):
             else:
                 _atomic_write(file, value, modes[file])
             written[file] = value
+            if read_optional(file) != value:
+                raise ValueError('Adapter write could not be verified.')
+        if any(read_optional(file) != value for file, value in changes.items()):
+            raise ValueError('Adapter installation could not be verified.')
+        if expected is not None and any(read_optional(file) != value for file, value in expected.items() if file not in changes):
+            raise ValueError('Adapter input changed during installation.')
     except BaseException:
         for file, value in reversed(list(written.items())):
             if read_optional(file) != value:

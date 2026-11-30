@@ -31,8 +31,10 @@ async function run() {
     const api = await extension.activate();
     assert.ok(api.provider.context.globalStorageUri.fsPath.startsWith(process.env.CODEX_TABS_PROBE_USER_DATA + path.sep));
     assert.deepEqual(await api.listSessions(), []);
-    assert.equal((await api.updates.check()).status, 'ready');
-    report.version = vendor.packageJSON.version;
+    assert.equal(vendor.packageJSON.version, evidence.version);
+    const health = await api.updates.check();
+    assert.equal(health.version, evidence.version);
+    assert.equal(health.integrity, true);
     report.checks.isolation = true;
     report.phase = 'native-new-chat'; save();
     const tabs = () => vscode.window.tabGroups.all.flatMap(group => group.tabs)

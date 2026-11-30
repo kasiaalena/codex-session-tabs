@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { UpdateManager, helperHash, inspectInstalled, downloadOfficial } = require('../update-core');
+const { UpdateManager, helperHash, inspectInstalled, downloadOfficial, readInstalledVersion } = require('../update-core');
 
 const { makeTemp } = require('./temp');
 const sha = value => createHash('sha256').update(value).digest('hex');
@@ -23,23 +23,30 @@ async function fixture(t) {
     const file = path.join(helper, name); await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, 'fixture');
   }
-  const profile = { version: '1.0.0', platform: 'darwin-arm64', vsixSha256: sha('official bytes') };
+  const profile = { version: '1.0.0', platform: 'darwin-arm64', tabsVerified: true, managedInstallVerified: true, packageRestoreVerified: true, vsixSha256: sha('official bytes') };
   const installs = [];
+  const approvals = new Map();
   let busy = false, consent = true;
   const manager = new UpdateManager({ storage: path.join(root, 'storage'), helper, profiles: [profile],
     download: async (_profile, file) => fs.writeFile(file, 'official bytes'),
     prepare: async (_original, job) => {
       const file = path.join(job, 'patched.vsix'); await fs.writeFile(file, 'tested patched bytes');
-      return { vsix: file };
+      const extensionsDir = path.join(job, 'extensions');
+      const vendor = path.join(extensionsDir, 'openai.chatgpt');
+      await fs.mkdir(vendor, { recursive: true });
+      return { vsix: file, vendor, extensionsDir, version: profile.version, sha256: sha('tested patched bytes') };
     },
     verifyCandidate: async () => {},
     probe: async (_candidate, _job, evidence) => ({ ...evidence, version: profile.version,
       success: true, checks: Object.fromEntries(required.map(key => [key, true])) }),
     confirmInstall: async () => consent,
+    getInstalledVersion: async () => null,
+    recoveryApproval: { get: key => approvals.get(key), save: approval => approvals.set(approval.helper, approval) },
     install: async (file, version) => { installs.push({ bytes: await fs.readFile(file, 'utf8'), version }); },
     isBusy: () => busy,
   });
-  return { root, helper, profile, manager, installs, setBusy: value => { busy = value; }, setConsent: value => { consent = value; } };
+  const receipt = manager.receiptFile(await helperHash(helper));
+  return { root, helper, profile, manager, receipt, approvals, installs, setBusy: value => { busy = value; }, setConsent: value => { consent = value; } };
 }
 
 test('only complete fresh evidence permits installation, and a verified recovery remains usable', async t => {
@@ -49,7 +56,7 @@ test('only complete fresh evidence permits installation, and a verified recovery
   assert.equal((await f.manager.recovery()).version, '1.0.0');
   await f.manager.restore();
   assert.equal(f.installs.length, 2);
-  assert.ok((await fs.readdir(f.manager.storage)).every(name => !name.startsWith('job-')));
+  assert.deepEqual(await fs.readdir(f.manager.operations), []);
 });
 
 test('unknown version and tampered download never reach candidate execution', async t => {
@@ -59,6 +66,215 @@ test('unknown version and tampered download never reach candidate execution', as
   f.manager.download = async (_profile, file) => fs.writeFile(file, 'tampered');
   await assert.rejects(f.manager.run('1.0.0'), /контрольная сумма/);
   assert.equal(f.installs.length, 0);
+});
+
+test('legacy or malformed gates grant no permission and managed install does not grant package restoration', async t => {
+  const f = await fixture(t);
+  delete f.profile.managedInstallVerified;
+  f.profile.runtimeVerified = true;
+  f.profile.attachVerified = true;
+  await assert.rejects(f.manager.run(f.profile.version), /Встроенная установка/);
+  f.profile.managedInstallVerified = 'true';
+  await assert.rejects(f.manager.run(f.profile.version), /Встроенная установка/);
+  f.profile.managedInstallVerified = true;
+  f.profile.tabsVerified = false;
+  f.profile.packageRestoreVerified = false;
+  assert.equal((await f.manager.run(f.profile.version)).status, 'installed');
+  assert.equal(f.installs.length, 1);
+  assert.equal(await f.manager.recovery(), undefined);
+  await assert.rejects(f.manager.restore(), /резервной версии нет/);
+});
+
+test('a newer, unknown or unconfirmed installed version blocks managed download, and post-confirmation drift blocks install', async t => {
+  const f = await fixture(t);
+  const unexpected = async () => assert.fail('A blocked version reached the managed pipeline');
+  const originalDownload = f.manager.download;
+  f.manager.download = unexpected;
+  for (const installed of ['1.10.0', '27.0.0']) {
+    f.manager.getInstalledVersion = async () => installed;
+    await assert.rejects(f.manager.run('1.0.0'), /старше установленной/);
+  }
+  f.manager.getInstalledVersion = async () => '1.0.0-preview';
+  await assert.rejects(f.manager.run('1.0.0'), /подтвердить установленную версию/);
+  f.manager.download = originalDownload;
+  f.manager.getInstalledVersion = async () => '1.0.0';
+  f.manager.confirmInstall = async () => {
+    f.manager.getInstalledVersion = async () => '2.0.0';
+    return true;
+  };
+  await assert.rejects(f.manager.run('1.0.0'), /старше установленной/);
+  assert.equal(f.installs.length, 0);
+});
+
+test('saved-package restore is independent of managed installation and confirms the exact downgrade', async t => {
+  const f = await fixture(t);
+  await f.manager.run('1.0.0');
+  f.profile.managedInstallVerified = false;
+  f.profile.attachVerified = false;
+  f.profile.tabsVerified = false;
+  f.manager.getInstalledVersion = async () => '1.10.0';
+  f.manager.confirmInstall = async (...args) => {
+    assert.deepEqual(args, ['1.0.0', true, '1.10.0']);
+    return false;
+  };
+  assert.equal((await f.manager.restore()).status, 'cancelled');
+  assert.equal(f.installs.length, 1);
+  f.manager.confirmInstall = async (...args) => {
+    assert.deepEqual(args, ['1.0.0', true, '1.10.0']);
+    return true;
+  };
+  assert.equal((await f.manager.restore()).status, 'restored');
+  assert.equal(f.installs.length, 2);
+  f.manager.confirmInstall = async () => {
+    await fs.writeFile(f.receipt, JSON.stringify({ helper: 'old build' }));
+    return true;
+  };
+  await assert.rejects(f.manager.restore(), /отложено/);
+  assert.equal(f.installs.length, 2);
+});
+
+test('a stale or ambiguous official registry fails closed instead of making an installed downgrade eligible', async t => {
+  const folder = await makeTemp('real-version-');
+  t.after(() => fs.rm(folder, { recursive: true, force: true }));
+  const vendor = path.join(folder, 'vendor');
+  const helper = path.join(folder, 'tabs');
+  const registry = path.join(folder, 'extensions.json');
+  await fs.mkdir(vendor);
+  await fs.mkdir(helper);
+  await fs.writeFile(path.join(helper, 'package.json'), JSON.stringify({ publisher: 'example', name: 'tabs', version: '0.4.4' }));
+  await fs.writeFile(path.join(vendor, 'package.json'), JSON.stringify({ publisher: 'openai', name: 'chatgpt', version: '26.1117.31558' }));
+  const entry = { identifier: { id: 'openai.chatgpt' }, version: '26.1117.31558', relativeLocation: 'vendor' };
+  const helperEntry = { identifier: { id: 'example.tabs' }, version: '0.4.4', relativeLocation: 'tabs' };
+  await fs.writeFile(registry, JSON.stringify([entry]));
+  assert.equal(await readInstalledVersion(vendor), entry.version);
+  await assert.rejects(readInstalledVersion(undefined, helper), /подтвердить установленную версию/);
+  await assert.rejects(readInstalledVersion(undefined), /подтвердить установленную версию/);
+  await fs.writeFile(registry, JSON.stringify([entry, entry]));
+  await assert.rejects(readInstalledVersion(vendor), /подтвердить установленную версию/);
+  await fs.writeFile(registry, JSON.stringify([{ ...entry, version: '27.0.0' }]));
+  await assert.rejects(readInstalledVersion(vendor), /подтвердить установленную версию/);
+  await fs.writeFile(registry, JSON.stringify([helperEntry]));
+  assert.equal(await readInstalledVersion(undefined, helper), null, 'Fresh install needs the registered helper to prove absence');
+  await fs.writeFile(registry, '[]');
+  await assert.rejects(readInstalledVersion(undefined, helper), /подтвердить установленную версию/);
+});
+
+test('a self-consistent receipt and package pair cannot replace independent recovery approval', async t => {
+  const f = await fixture(t);
+  await f.manager.run('1.0.0');
+  const expected = await f.manager.recovery();
+  const forged = Buffer.from('different candidate');
+  await fs.writeFile(path.join(f.manager.storage, `${sha(forged)}.vsix`), forged);
+  const forgeReceipt = () => fs.writeFile(f.receipt, JSON.stringify({ ...expected, sha256: sha(forged) }));
+  f.manager.confirmInstall = async () => { await forgeReceipt(); return true; };
+  await assert.rejects(f.manager.restore(), /отложено/);
+  assert.equal(await f.manager.recovery(), undefined);
+  await assert.rejects(f.manager.restore(), /резервной версии нет/);
+  assert.equal(f.installs.length, 1);
+});
+
+test('restore consumes only the approved private copy when the cache is substituted after staging', async t => {
+  const f = await fixture(t);
+  await f.manager.run('1.0.0');
+  const saved = await f.manager.recovery();
+  let versionReads = 0;
+  f.manager.getInstalledVersion = async () => {
+    if (++versionReads === 2) await fs.writeFile(saved.file, 'substituted at install boundary');
+    return '1.0.0';
+  };
+  f.manager.install = async file => {
+    const job = path.dirname(file);
+    assert.equal(path.dirname(job), f.manager.operations);
+    assert.equal((await fs.stat(job)).mode & 0o777, 0o700);
+    assert.equal(await fs.readFile(file, 'utf8'), 'tested patched bytes');
+  };
+  assert.equal((await f.manager.restore()).status, 'restored');
+  assert.equal(await f.manager.recovery(), undefined);
+  assert.deepEqual(await fs.readdir(f.manager.operations), []);
+});
+
+test('restore rejects links instead of copying from a mutable linked cache', async t => {
+  const f = await fixture(t);
+  await f.manager.run('1.0.0');
+  const saved = await f.manager.recovery();
+  const exactCopy = path.join(f.root, 'copy.vsix');
+  await fs.writeFile(exactCopy, await fs.readFile(saved.file));
+  f.manager.confirmInstall = async () => {
+    await fs.unlink(saved.file);
+    await fs.symlink(exactCopy, saved.file);
+    return true;
+  };
+  await assert.rejects(f.manager.restore(), /отложено/);
+  assert.equal(f.installs.length, 1);
+  assert.equal(await f.manager.recovery(), undefined);
+  assert.deepEqual(await fs.readdir(f.manager.operations), []);
+});
+
+test('the final version and busy checks happen after the package validation reads in both workflows', async t => {
+  const f = await fixture(t);
+  await f.manager.run('1.0.0');
+  let installed = '1.0.0', armed = false, written = false;
+  f.manager.getInstalledVersion = async () => installed;
+  f.manager.confirmInstall = async () => { armed = true; return true; };
+  const open = fs.open;
+  fs.open = async (file, flags, ...args) => {
+    if (armed && typeof flags === 'number' && path.dirname(path.dirname(file)) === f.manager.operations
+      && ['patched.vsix', 'recovery.vsix'].includes(path.basename(file))) {
+      written = true;
+      installed = '2.0.0';
+      f.setBusy(true);
+    }
+    return open(file, flags, ...args);
+  };
+  try {
+    await assert.rejects(f.manager.run('1.0.0'), /старше установленной/);
+    assert.equal(written, true);
+    armed = written = false;
+    installed = '1.0.0';
+    f.setBusy(false);
+    await assert.rejects(f.manager.restore(), /отложено/);
+    assert.equal(written, true);
+    assert.equal(f.installs.length, 1);
+  } finally { fs.open = open; }
+  assert.deepEqual(await fs.readdir(f.manager.operations), []);
+});
+
+test('the updater refuses an escaped or symlinked path before its probe', async t => {
+  const f = await fixture(t);
+  const prepare = f.manager.prepare;
+  f.manager.prepare = async (_original, job, ...args) => {
+    const candidate = await prepare(_original, job, ...args);
+    const outside = path.join(f.root, 'untrusted.vsix');
+    await fs.writeFile(outside, 'tested patched bytes');
+    await fs.unlink(candidate.vsix);
+    await fs.symlink(outside, candidate.vsix);
+    return candidate;
+  };
+  f.manager.probe = async () => assert.fail('An escaped candidate was launched');
+  await assert.rejects(f.manager.run('1.0.0'), /закрытую папку/);
+  assert.deepEqual(await fs.readdir(f.manager.operations), []);
+});
+
+test('a new build keeps the previous recovery data byte-for-byte even after saving new proof and cancelling install', async t => {
+  const f = await fixture(t);
+  await fs.mkdir(f.manager.storage);
+  const legacy = path.join(f.manager.storage, 'recovery.json');
+  const legacyPackage = Buffer.from('previous exact package');
+  const oldBuild = 'a'.repeat(64);
+  const oldReceipt = { version: '1.0.0', sha256: sha(legacyPackage), helper: oldBuild };
+  const legacyBytes = Buffer.from(JSON.stringify(oldReceipt));
+  const savedFile = path.join(f.manager.storage, `${oldReceipt.sha256}.vsix`);
+  await fs.writeFile(legacy, legacyBytes);
+  await fs.writeFile(f.manager.receiptFile(oldBuild), legacyBytes);
+  await fs.writeFile(savedFile, legacyPackage);
+  assert.equal(await f.manager.recovery(), undefined);
+  f.setConsent(false);
+  assert.equal((await f.manager.run('1.0.0')).status, 'verified');
+  assert.deepEqual(await fs.readFile(legacy), legacyBytes);
+  assert.deepEqual(await fs.readFile(f.manager.receiptFile(oldBuild)), legacyBytes);
+  assert.deepEqual(await fs.readFile(savedFile), legacyPackage);
+  assert.equal((await f.manager.recovery()).version, '1.0.0');
+  assert.deepEqual(f.installs, []);
 });
 
 test('false, missing, stale and wrong-build runtime reports prevent installation', async t => {
@@ -93,18 +309,32 @@ test('changes during runtime verification cancel installation', async t => {
   assert.equal(f.installs.length, 0);
 });
 
+test('the updater refuses a substituted prepared package before executing its probe', async t => {
+  const f = await fixture(t);
+  const prepare = f.manager.prepare;
+  f.manager.prepare = async (...args) => {
+    const candidate = await prepare(...args);
+    await fs.writeFile(candidate.vsix, 'different than the prepared bytes');
+    return candidate;
+  };
+  f.manager.probe = async () => assert.fail('The prepared package changed before its checks');
+  await assert.rejects(f.manager.run('1.0.0'), /Файлы изменились/);
+  assert.equal(f.installs.length, 0);
+  assert.equal(f.approvals.size, 0);
+});
+
 test('failed candidate or installation preserves an existing recovery', async t => {
   const f = await fixture(t);
   await f.manager.run('1.0.0');
-  const before = await fs.readFile(f.manager.receiptPath);
+  const before = await fs.readFile(f.receipt);
   const good = f.manager.probe;
   f.manager.probe = async () => { throw new Error('runtime failed'); };
   await assert.rejects(f.manager.run('1.0.0'), /runtime failed/);
-  assert.deepEqual(await fs.readFile(f.manager.receiptPath), before);
+  assert.deepEqual(await fs.readFile(f.receipt), before);
   f.manager.probe = good;
   f.manager.install = async () => { throw new Error('installer failed'); };
   await assert.rejects(f.manager.run('1.0.0'), /Восстановить Codex/);
-  assert.deepEqual(await fs.readFile(f.manager.receiptPath), before);
+  assert.deepEqual(await fs.readFile(f.receipt), before);
 });
 
 test('cancelled consent and busy sessions never install', async t => {
@@ -126,6 +356,28 @@ test('abort and concurrent operations are refused without installation', async t
     await assert.rejects(f.manager.run('1.0.0'), /уже выполняется/);
   });
   assert.equal(f.installs.length, 0);
+});
+
+test('a stale lock blocks concurrent operations until the old operation has been checked', async t => {
+  const f = await fixture(t);
+  await fs.mkdir(f.manager.operations, { mode: 0o700 });
+  const file = path.join(f.manager.operations, 'operation.lock');
+  assert.throws(() => process.kill(2147483647, 0), { code: 'ESRCH' });
+  await fs.writeFile(file, JSON.stringify({ pid: 2147483647, nonce: 'stale' }));
+  const stale = () => f.manager.locked(() => assert.fail('A stale lock cannot be reclaimed by another operation'));
+  await Promise.all([assert.rejects(stale(), /предыдущая операция/i), assert.rejects(stale(), /предыдущая операция/i)]);
+  assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).nonce, 'stale');
+  await fs.unlink(file);
+  const action = async () => {
+    const acquired = JSON.parse(await fs.readFile(file, 'utf8'));
+    assert.notEqual(acquired.nonce, 'stale');
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), acquired);
+  };
+  const results = await Promise.allSettled([f.manager.locked(action), f.manager.locked(action)]);
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(results.filter(result => result.status === 'rejected').length, 1);
+  assert.deepEqual(await fs.readdir(f.manager.operations), []);
 });
 
 test('corrupt recovery or a changed helper build cannot be restored', async t => {
@@ -155,6 +407,10 @@ test('health check recognizes missing, unsupported, original, valid and changed 
   await fs.writeFile(path.join(folder, 'out/extension.js'), 'patched');
   await fs.writeFile(path.join(folder, 'out/extension.js.before-session-tabs'), 'original');
   await fs.writeFile(path.join(folder, 'out/session-tabs-native.cjs'), 'fixture');
+  await fs.writeFile(path.join(folder, 'out/session-tabs-backup.json'), JSON.stringify({
+    version: '1.0.0', formatVersion: 2, originalSha256: sha('original'), patchedSha256: sha('patched'),
+    bridgeSha256: sha('fixture'), renderer: null,
+  }));
   assert.equal((await inspectInstalled(folder, [profile], f.helper)).status, 'ready');
   await fs.writeFile(path.join(folder, 'out/session-tabs-native.cjs'), 'wrong bridge');
   assert.equal((await inspectInstalled(folder, [profile], f.helper)).status, 'changed');

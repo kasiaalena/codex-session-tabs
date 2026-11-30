@@ -4,11 +4,11 @@ English · [Русский](README.ru.md)
 
 Independent Codex editor tabs, an open-sessions sidebar, short titles and orange completion indicators for VS Code. An unofficial companion to the OpenAI Codex extension; this project is not affiliated with or supported by OpenAI.
 
-**Target environment:** local VS Code **1.148.0+** on macOS with Apple silicon, Python **3.9+** and the system `/usr/bin/sqlite3`. Other platforms and remote extension hosts have not been verified. The legacy compatibility profile is Codex **26.1021.22027**; **26.1117.31558** remains a pending candidate. Earlier runtime evidence from VS Code 1.145.0 belongs to a previous release, not to this exact public build.
+**Target environment:** local VS Code **1.148.0+** on macOS with Apple silicon, native Python **3.9+** and the system `/usr/bin/sqlite3`. This raises the VS Code minimum from 1.106 in 0.4.3. The attachment command supports the exact reviewed builds of Codex **26.1117.31558** and **26.1021.22027**. Other platforms and remote extension hosts are outside the support scope.
 
-**Preview 0.4.4 – in preparation, not yet published.** The installer is `codex-session-tabs-0.4.4.vsix`. Build it from source until this version is published; published packages appear in [Releases](https://github.com/kasiaalena/codex-session-tabs/releases). The package ID is `kasiaalena.codex-session-tabs`. An earlier local installation with a different ID needs a separate state transfer before replacement. This build does not transfer that state automatically. Keep the earlier installation until a transfer has been prepared and checked.
+**Preview 0.4.4.** Download `codex-session-tabs-0.4.4.vsix` and `SHA256SUMS.txt` together from [Releases](https://github.com/kasiaalena/codex-session-tabs/releases). The package ID is `kasiaalena.codex-session-tabs`. Before replacing an earlier local installation with a different ID, prepare and verify a separate transfer of its state.
 
-**Compatibility candidate:** Codex **26.1117.31558** is included as a pending profile. This exact public build has not yet passed its isolated interface check, so installation and recovery of that candidate are blocked. Selected scenarios were reported working in a separate development build: a new conversation and its title, history filtering, preservation after reload, the top-tab running/orange/read cycle and top-tab-to-sidebar selection. Those observations do not verify this public artifact or the full regression set. A live-reply and hidden-tab readiness gate is not claimed.
+**Compatibility preview.** For Codex **26.1117.31558**, we tested first attachment in an isolated stable VS Code with the public package and the original official Codex files. After restarting VS Code, repeating the command reported that tabs were already attached and left the adapter files intact. A separate window reload confirmed that the Codex interface loaded with the adapter. Everyday tab use was checked in a working window with the same code under the existing private extension ID. Restoring the original files was checked on copies. Built-in installation and recovery of a saved package for this Codex version remain unverified. Codex **26.1120.50957** is outside this Preview's support scope.
 
 ## Features
 
@@ -30,33 +30,22 @@ Use the globe button or **Codex: Language / Язык** in the Command Palette. C
 
 The selection immediately changes the companion's commands, menus, sections, notifications, dates and automatic empty-draft labels. Conversation names and manual labels are preserved. It does not change the language of VS Code or the official Codex chat. Labels in VS Code's Settings editor follow VS Code's display language. Existing notifications retain their original language.
 
-## Install and set up protection
+## Install the companion and attach tabs
 
-1. Install the official Codex extension (`openai.chatgpt`) and sign in to your own account.
-2. Download the matching VSIX from Releases, or build it as described below. Run **Extensions: Install from VSIX…** in VS Code and select the file.
-3. Run **Codex: Check and update Codex**, or choose **Set up protection** in the notification. The official extension directory is detected automatically.
-4. Wait for verification, then review the separate installation confirmation. The supported version may be older than the latest Marketplace release; the dialog names the version being installed.
-5. After current replies finish, run **Developer: Reload Window**. The companion never reloads the working window without your action.
+1. In local VS Code, install the official Codex extension (`openai.chatgpt`) at the supported version you want to use, and sign in.
+2. Download the companion VSIX and `SHA256SUMS.txt` from the same release, or build the companion below. Run `shasum -a 256 -c SHA256SUMS.txt` from the folder containing both downloaded files. In VS Code, choose **Extensions: Install from VSIX…** and select the companion VSIX.
+3. Wait for current Codex replies to finish. Open the Command Palette and choose **Codex: Attach tabs to installed Codex**. Review the installed version and confirm. The command checks the original files, saves a backup and applies the adapter to that version. Running it again leaves a complete, current adapter alone.
+4. Use **Reload window** when offered, or run **Developer: Reload Window** after current replies finish.
 
-Setup downloads the approved official package, about **400 MB**, verifies its SHA-256, prepares the adapter and tests it in a separate VS Code window. Allow extra disk space for extraction and verification. The procedure creates CPU and disk load; run it when other work can pause. A second VS Code dock icon may appear temporarily. The test profile has empty history and sends no model messages. The test window closes automatically.
+If you are upgrading the public edition from 0.4.3, install the new VSIX under the same ID. Run **Attach tabs to installed Codex** to refresh the exact previous adapter. Your tab identities, manual titles, drafts and unread indicators carry over. A local installation with another ID needs a separate transfer.
 
-After a successful check, the recovery package is saved **before** installation is confirmed. Cancelling that final dialog keeps the package and leaves the installed Codex unchanged. Later, **Codex: Restore verified Codex** can install it without repeating the download and test.
+Attachment leaves the installed Codex version and VS Code update settings as they are. A later official update can remove the adapter or bring in an unsupported version. The shield reports the current state. Attachment stops if files or backups are missing from a previously patched installation, modified or for a different build.
 
-Local VSIX installation pins that official Codex version and disables its ordinary automatic updates. Other extensions retain their settings. An explicit manual Update or Update All can replace the adapter. Unknown Codex releases are not automatically approved; a new compatibility profile requires verification.
+## Update or restore a saved Codex package
 
-Check the downloaded installer against `SHA256SUMS.txt` from the same release. In a terminal containing both files, run `shasum -a 256 -c SHA256SUMS.txt`.
+**Codex: Check and update Codex** uses the exact latest stable Marketplace version only if its built-in installation is verified and it is at least as new as your installed Codex. The check can download about 400 MB, use temporary disk space and briefly open a separate VS Code window on supported profiles. No download or check of an older substitute is started when the latest version is unsupported.
 
-## Recovery
-
-The status-bar shield shows adapter health. Checks run at startup, when installed extensions change, and periodically. Recovery commands remain available if the official Codex interface cannot start.
-
-**Codex: Restore verified Codex** checks the saved package and asks for confirmation before installation. Reload after replies finish. An existing working recovery is retained when a new candidate is checked; a failed check does not authorize installation.
-
-Recovery is tied to the companion build. Upgrading the companion can require another verification even when the official Codex version is unchanged. An intact package for an older companion is not proof that the new combination works. Do not edit recovery receipts to bypass verification.
-
-A pending compatibility notice is informational only after the native adapter, bridge, original backup and any applicable renderer match their expected hashes. It offers no Restore action; both automatic and manual status retain the pending message. Missing adapters, changed files and unknown versions remain warnings. Pending installation and recovery stay blocked by the unchanged verification gates.
-
-Until a valid package is saved, the setup reminder can appear once per window launch. After setup it should stop. For errors, use the **Codex Session Tabs** Output channel. Avoid sharing raw reports that may include local paths or conversation names.
+**Codex: Restore verified Codex** checks a saved package against its checksum and the current companion build. It works only for a separately verified recovery profile. A replacement prompt names both versions and requires your confirmation. A backup made by the attachment command restores original files for the same version through the clean-removal process below. An earlier companion's cached recovery package requires current proof before it can be used again.
 
 ## History and privacy
 
@@ -81,11 +70,13 @@ Packaging uses the Python standard library and downloads no build dependencies. 
 
 `npm test` uses small artificial fixtures in system temporary storage. It does not use real Codex history or launch GUI windows. The runtime protection check uses a separate empty profile.
 
+The release checks use local inputs. Set `CST_PUBLIC_043_VSIX` to the published 0.4.3 companion, `CST_GENUINE_CODEX_VSIX` to an exact Codex 26.1117.31558 archive and `CST_GENUINE_OLD_CODEX_VSIX` to the official 26.1021.22027 archive. For the new archive, `CST_GENUINE_CODEX_MEMBER` defaults to `extension/out/extension.js`. Set it to the unmodified native member if using a locally preserved backup. Optionally set `CST_PUBLIC_043_SOURCE` to the saved 0.4.3 source directory to compare it with the verified old package. To compare the new package with the source, also set `CST_PUBLIC_044_VSIX` to the generated 0.4.4 VSIX, normally `dist/codex-session-tabs-0.4.4.vsix`. The tests report skipped checks when the required archives are unavailable. Keep official archives outside the published source and release.
+
 ### Regression checks before each change
 
 `npm test` covers panel identity and hosted RPC races, independent top/sidebar icons, delayed icon failures, read acknowledgement, top-tab selection without focus changes, title persistence, history filtering and read-only fallback. Public-only checks retain malformed name-index handling, separate raw/gzip metadata limits, English/Russian localization and language evidence required by the updater. Temporary runtime reports, recovery receipts and fixture hashes cannot substitute for a successful exact-build runtime probe.
 
-The isolated updater gate requires eight groups: isolation, native tabs, titles, completion, acknowledgement, native New Chat, interface and language, with the current attempt, helper build and version plus repeated package checksums. These tests were not run in a GUI for this public build. Publishing a pending Preview does not make the new Codex profile installable; admission requires a separately approved isolated check of this exact artifact. Real replies and hidden-tab readiness are separate evidence.
+The built-in updater checks isolation, native tabs, titles, completion, acknowledgement, native New Chat, interface and language, with a fresh attempt, current helper build, exact version and package checksums. The ordinary attachment command applies only a verified file transaction. Live replies and readiness before tab selection still have their own checks.
 
 The separate developer test `test/integration.js` requires at least three saved conversations and an isolated test window with a prepared copy of the official extension and adapter. Create a fresh private profile before starting that separate Code process:
 
@@ -122,4 +113,4 @@ Then uninstall **Codex Session Tabs** in VS Code and reload after current replie
 
 [MIT](LICENSE) for this companion's code. The official extension and OpenAI artwork are separate; OpenAI and Codex names belong to their owners.
 
-Last modified: 2026-11-25 17:34 MSK.
+Last modified: 2026-11-30 11:19 MSK.

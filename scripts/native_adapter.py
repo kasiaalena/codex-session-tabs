@@ -2,11 +2,12 @@
 from pathlib import Path
 import argparse
 import json
+import platform
+import sys
 
-from renderer_adapter import digest, inside, profile_for, read_optional, renderer_plan, transact
+from renderer_adapter import BACKUP, digest, inside, profile_for, read_optional, renderer_plan, transact
 
 ROOT = Path(__file__).resolve().parent.parent
-LEGACY_BRIDGE = '58e379627717ccb9e20862cc40ab1e7879919e328c9fc9a92a36629562b9bfd1'
 
 
 def patch_new_native(original):
@@ -60,78 +61,130 @@ def patch_native(original, version='26.1021.22027'):
     return patched.encode('utf-8')
 
 
+def adapter_plan(extension, profile, helper=ROOT):
+    package_file = inside(extension, 'package.json')
+    package_bytes = read_optional(package_file)
+    package = json.loads(package_bytes)
+    if (package.get('publisher', '').lower() != 'openai' or package.get('name') != 'chatgpt'
+            or package.get('version') != profile['version']):
+        raise ValueError('Installed Codex identity or version changed.')
+    source = inside(extension, 'out/extension.js')
+    backup = inside(extension, 'out/extension.js.before-session-tabs')
+    manifest = inside(extension, 'out/session-tabs-backup.json')
+    bridge = inside(extension, 'out/session-tabs-native.cjs')
+    current, saved, state_bytes, installed_bridge = map(read_optional, (source, backup, manifest, bridge))
+    if current is None:
+        raise ValueError('The native editor is missing.')
+    bridge_source = (helper / 'native-bridge.cjs').read_bytes()
+    expected = {package_file: package_bytes, source: current, backup: saved,
+                manifest: state_bytes, bridge: installed_bridge}
+    if digest(current) == profile['sourceSha256']:
+        if any(value is not None for value in (saved, state_bytes, installed_bridge)):
+            raise ValueError('Unexpected adapter files alongside the original Codex editor.')
+        original, state, status = current, None, 'original'
+    elif digest(current) == profile['patchedSourceSha256']:
+        if saved is None or digest(saved) != profile['sourceSha256'] or state_bytes is None or installed_bridge is None:
+            raise ValueError('The adapter is missing its verified original, manifest, or bridge.')
+        state = json.loads(state_bytes)
+        bridge_sha = digest(installed_bridge)
+        if not isinstance(state, dict) or state.get('bridgeSha256') != bridge_sha:
+            raise ValueError('The installed bridge does not match its manifest.')
+        if bridge_sha == digest(bridge_source):
+            status = 'attached'
+        elif bridge_sha in profile.get('previousAttachmentBridgeSha256s', []):
+            status = 'previous'
+        else:
+            raise ValueError('The installed bridge is not approved for this version of Codex.')
+        original = saved
+    else:
+        raise ValueError('Native editor checksum does not match the reviewed profile.')
+
+    renderer_changes, renderer_state, renderer_current = renderer_plan(
+        extension, profile, state, expected=expected)
+    if profile['renderer'] is None:
+        expected[inside(extension, BACKUP)] = None
+    patched = patch_native(original, profile['version'])
+    if digest(patched) != profile['patchedSourceSha256']:
+        raise ValueError('Patched editor checksum does not match the reviewed profile.')
+    result = {'version': profile['version'], 'originalSha256': profile['sourceSha256'],
+              'patchedSha256': profile['patchedSourceSha256'], 'bridgeSha256': digest(bridge_source),
+              'renderer': renderer_state, 'formatVersion': 2}
+    if state is not None and (
+            not renderer_current or state != {**result, 'bridgeSha256': digest(installed_bridge)}):
+        raise ValueError('The adapter manifest or renderer does not match this version.')
+    # Save and read back the verified original before writing the patched editor.
+    changes = {backup: original, **renderer_changes, bridge: bridge_source, source: patched,
+               manifest: (json.dumps(result, indent=2) + chr(10)).encode()}
+    return status, changes, expected
+
+
+def attach(extension, profile, check=False, expected_token=None):
+    if platform.system() != 'Darwin' or platform.machine() != 'arm64':
+        raise ValueError('Attachment requires macOS with Apple silicon.')
+    if profile.get('attachVerified') is not True:
+        raise ValueError('Attachment has not been verified for this Codex version.')
+    status, changes, expected = adapter_plan(extension, profile)
+    def fingerprint(files):
+        return [(str(file), digest(value) if value is not None else None)
+                for file, value in files.items()]
+    token = digest(json.dumps({'inputs': fingerprint(expected), 'writes': fingerprint(changes)}).encode())
+    if not check:
+        if expected_token != token:
+            raise ValueError('Adapter input changed while awaiting confirmation.')
+        if status != 'attached':
+            transact(changes, expected=expected)
+    return {'version': profile['version'], 'status': status, 'token': token}
+
+
+def apply_staged(extension, profile, helper=ROOT):
+    if profile.get('managedInstallVerified') is not True:
+        raise ValueError('Built-in installation has not been verified for this Codex version.')
+    status, changes, expected = adapter_plan(extension, profile, helper)
+    if status != 'original':
+        raise ValueError('Package preparation requires a clean original.')
+    transact(changes, expected=expected)
+
+
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--extension-dir', type=Path, required=True)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--restore', action='store_true')
     mode.add_argument('--check', action='store_true')
+    mode.add_argument('--inspect-attachment', action='store_true')
+    mode.add_argument('--attach', metavar='PREFLIGHT_TOKEN')
     args = parser.parse_args()
     extension = args.extension_dir.resolve()
     package = json.loads(inside(extension, 'package.json').read_text())
     if package.get('publisher', '').lower() != 'openai' or package.get('name') != 'chatgpt':
         raise ValueError('Refusing to modify an unrelated extension.')
     profile = profile_for(ROOT, package['version'])
-    if profile.get('runtimeVerified') is False and not (args.check or args.restore):
-        raise ValueError('Pending candidate: only an isolated measurement is allowed.')
-    source = inside(extension, 'out/extension.js')
-    backup = inside(extension, 'out/extension.js.before-session-tabs')
-    manifest = inside(extension, 'out/session-tabs-backup.json')
-    bridge = inside(extension, 'out/session-tabs-native.cjs')
-    current, saved, state_bytes = read_optional(source), read_optional(backup), read_optional(manifest)
-    if current is None:
-        raise ValueError('The native editor is missing.')
-    state = json.loads(state_bytes) if state_bytes is not None else None
-    bridge_current = read_optional(bridge)
-    bridge_source = (ROOT / 'native-bridge.cjs').read_bytes()
-    if state is not None:
-        if state.get('version') != package['version']:
-            raise ValueError('Backup belongs to another Codex version; refusing to overwrite it.')
-        if saved is None or digest(current) != state.get('patchedSha256') or digest(saved) != state.get('originalSha256'):
-            raise ValueError('Native editor or its backup changed after adapter installation.')
-        approved_bridge = ([state['bridgeSha256']] if state.get('bridgeSha256') else
-                           profile.get('legacyBridgeSha256s', [LEGACY_BRIDGE]) + [digest(bridge_source)])
-        if bridge_current is not None and digest(bridge_current) not in approved_bridge:
-            raise ValueError('Native bridge changed after adapter installation.')
-        original = saved
-    else:
-        if args.restore:
-            raise ValueError('No adapter backup is installed.')
-        if b'session-tabs-native.cjs' in current:
-            raise ValueError('Adapter hooks exist without a verified backup.')
-        original = current
-        if saved is not None and saved != original:
-            raise ValueError('An unrelated native editor backup already exists.')
-        if bridge_current is not None and digest(bridge_current) not in [LEGACY_BRIDGE, digest(bridge_source)]:
-            raise ValueError('An unrelated native bridge already exists.')
-
-    if profile.get('sourceSha256') and digest(original) != profile['sourceSha256']:
-        raise ValueError('Native original checksum does not match the reviewed profile.')
-    renderer_changes, renderer_state, renderer_current = renderer_plan(extension, profile, state, args.restore)
+    if args.inspect_attachment or args.attach is not None:
+        print(json.dumps(attach(extension, profile, args.inspect_attachment, args.attach)))
+        return
+    if not (args.check or args.restore):
+        parser.error('Choose --check or --restore; use the VS Code command to attach tabs.')
+    status, _, expected = adapter_plan(extension, profile)
     if args.restore:
-        changes = {source: original, **renderer_changes, bridge: None, backup: None, manifest: None}
-        transact(changes)
+        if status == 'original':
+            raise ValueError('No adapter backup is installed.')
+        source = inside(extension, 'out/extension.js')
+        backup = inside(extension, 'out/extension.js.before-session-tabs')
+        manifest = inside(extension, 'out/session-tabs-backup.json')
+        bridge = inside(extension, 'out/session-tabs-native.cjs')
+        changes = {source: expected[backup], bridge: None, backup: None, manifest: None}
+        if profile['renderer'] is not None:
+            renderer = inside(extension, profile['renderer']['path'])
+            renderer_backup = inside(extension, BACKUP)
+            changes.update({renderer: expected[renderer_backup], renderer_backup: None})
+        transact(changes, expected=expected)
         print('Original Codex editor and renderer restored. Reload the VS Code window to activate them.')
         return
 
-    patched = patch_native(original, package['version'])
-    if profile.get('patchedSourceSha256') and digest(patched) != profile['patchedSourceSha256']:
-        raise ValueError('Patched editor checksum does not match the reviewed profile.')
-    if args.check:
-        up_to_date = bool(state and current == patched and bridge_current == bridge_source and renderer_current)
-        print(json.dumps({'version': package['version'], 'compatible': True,
-                          'alreadyInstalled': state is not None, 'upToDate': up_to_date,
-                          'rendererFixInstalled': bool(state and state.get('renderer') and renderer_current),
-                          'runtimeVerified': profile.get('runtimeVerified') is not False}))
-        return
-
-    result = {'version': package['version'], 'originalSha256': digest(original),
-              'patchedSha256': digest(patched), 'bridgeSha256': digest(bridge_source),
-              'renderer': renderer_state, 'formatVersion': 2}
-    changes = {backup: original, **renderer_changes, bridge: bridge_source, source: patched,
-               manifest: (json.dumps(result, indent=2) + chr(10)).encode()}
-    transact(changes)
-    print(f'Installed checked native and renderer adapters for Codex {package["version"]}. Original files backed up. Reload the VS Code window to activate them.')
+    print(json.dumps({'version': package['version'], 'compatible': True,
+                      'alreadyInstalled': status != 'original', 'upToDate': status == 'attached',
+                      'rendererFixInstalled': status != 'original' and profile['renderer'] is not None,
+                      'tabsVerified': profile.get('tabsVerified') is True}))
 
 
 if __name__ == '__main__':

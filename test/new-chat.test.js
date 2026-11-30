@@ -4,13 +4,12 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { execFileSync, spawnSync } = require('node:child_process');
+const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const vm = require('node:vm');
 
-const { makeTemp } = require('./temp');
+const { adapterCommands, makeTemp } = require('./temp');
 const root = path.resolve(__dirname, '..');
-const script = path.join(root, 'scripts/native_adapter.py');
 const digest = value => createHash('sha256').update(value).digest('hex');
 const source = `class Native {
 async resolve(){i!=null&&this.registerOnDidDisposeForWebviewPanel(r,i),await this.initializeWebview(r.webview,"panel",r.onDidDispose,()=>{this.onPanelReady(r)})}
@@ -38,9 +37,12 @@ async function fixture(t, content = source) {
     const target = path.join(helper, name); await fs.mkdir(path.dirname(target), { recursive: true });
     await fs.copyFile(path.join(root, name), target);
   }
+  const patched = execFileSync('python3', ['-B', '-c',
+    'import sys;sys.path.insert(0,sys.argv[1]);from native_adapter import patch_native;sys.stdout.buffer.write(patch_native(sys.stdin.buffer.read()))',
+    path.join(root, 'scripts')], { input: source });
   await fs.writeFile(path.join(helper, 'compatibility.json'), JSON.stringify([{
     version: '26.1021.22027', platform: 'darwin-arm64',
-    legacyBridgeSha256s: [digest(Buffer.from('// old revision'))],
+    attachVerified: true, sourceSha256: digest(source), patchedSourceSha256: digest(patched),
     renderer: { path: rendererPath, originalSha256: digest(Buffer.from(rendererOriginal)), patchedSha256: digest(Buffer.from(rendererPatched)) },
   }]));
   await fs.mkdir(path.dirname(path.join(folder, rendererPath)), { recursive: true });
@@ -48,8 +50,8 @@ async function fixture(t, content = source) {
   return folder;
 }
 
-const run = (folder, ...args) => execFileSync('python3', ['-B', path.join(folder, 'helper/scripts/native_adapter.py'), '--extension-dir', folder, ...args], { encoding: 'utf8' });
-const refuse = (folder, ...args) => spawnSync('python3', ['-B', path.join(folder, 'helper/scripts/native_adapter.py'), '--extension-dir', folder, ...args], { encoding: 'utf8' });
+const run = (folder, ...args) => args.length ? adapterCommands(folder).execute(...args) : adapterCommands(folder).attach();
+const refuse = (folder, ...args) => adapterCommands(folder).refuse(...args);
 
 test('conflicting check and restore flags fail before changing originals or installed backups', async t => {
   for (const installed of [false, true]) {
@@ -155,7 +157,7 @@ test('native New Chat routes through the helper queue when handled and never red
   assert.equal(opened[0].toString(), `openai-codex://route${saved}`);
 });
 
-test('legacy two-hook adapter upgrades using its verified original backup', async t => {
+test('unreviewed two-hook adapter cannot be refreshed or removed through the current tool', async t => {
   const folder = await fixture(t);
   const original = Buffer.from(source);
   const legacy = Buffer.from(source.replace('async handleMessage(e,r){switch', 'async handleMessage(e,r){require("./session-tabs-native.cjs").observe(this,e,r);switch'));
@@ -163,11 +165,11 @@ test('legacy two-hook adapter upgrades using its verified original backup', asyn
   await fs.writeFile(path.join(folder, 'out/extension.js.before-session-tabs'), original);
   await fs.writeFile(path.join(folder, 'out/session-tabs-backup.json'), JSON.stringify({ version: '26.1021.22027', originalSha256: digest(original), patchedSha256: digest(legacy) }));
   await fs.writeFile(path.join(folder, 'out/session-tabs-native.cjs'), '// old revision');
-  assert.equal(JSON.parse(run(folder, '--check')).upToDate, false);
-  run(folder);
-  assert.equal(JSON.parse(run(folder, '--check')).upToDate, true);
-  run(folder, '--restore');
-  assert.deepEqual(await fs.readFile(path.join(folder, 'out/extension.js')), original);
+  assert.notEqual(refuse(folder, '--check').status, 0);
+  assert.notEqual(refuse(folder).status, 0);
+  assert.notEqual(refuse(folder, '--restore').status, 0);
+  assert.deepEqual(await fs.readFile(path.join(folder, 'out/extension.js')), legacy);
+  assert.deepEqual(await fs.readFile(path.join(folder, 'out/extension.js.before-session-tabs')), original);
 });
 
 test('unknown structures, source tampering, and mismatched-version restore cannot overwrite the package', async t => {
@@ -235,4 +237,16 @@ test('restore and reapply never clobber externally changed renderer, backup or b
     assert.deepEqual(await fs.readFile(path.join(folder, 'out/extension.js')), nativeBefore);
     assert.ok((await fs.readFile(path.join(folder, target), 'utf8')).endsWith('// external change'));
   }
+});
+
+test('file restoration rejects a manifest missing an installed renderer and leaves both adapters intact', async t => {
+  const folder = await fixture(t);
+  run(folder);
+  const manifest = path.join(folder, 'out/session-tabs-backup.json');
+  const state = JSON.parse(await fs.readFile(manifest, 'utf8'));
+  await fs.writeFile(manifest, JSON.stringify({ ...state, renderer: null }));
+  const targets = ['out/extension.js', 'out/session-tabs-renderer-original.js', 'out/extension.js.before-session-tabs', rendererPath];
+  const before = await Promise.all(targets.map(file => fs.readFile(path.join(folder, file))));
+  assert.notEqual(refuse(folder, '--restore').status, 0);
+  assert.deepEqual(await Promise.all(targets.map(file => fs.readFile(path.join(folder, file)))), before);
 });

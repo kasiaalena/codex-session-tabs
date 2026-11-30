@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import json
 import stat
-import subprocess
 import zipfile
 import gzip
 import io
@@ -90,9 +89,13 @@ def tree_digest(folder):
 
 
 def prepare(vsix, destination, helper, profile):
-    if profile.get('runtimeVerified') is False:
-        raise ValueError('Pending candidate: use an isolated runtime measurement before packaging.')
+    if profile.get('managedInstallVerified') is not True:
+        raise ValueError('Built-in installation has not been verified for this Codex version.')
+    from native_adapter import apply_staged, profile_for
+
     vsix, destination, helper = map(Path, (vsix, destination, helper))
+    if profile != profile_for(Path(__file__).resolve().parent.parent, profile['version']):
+        raise ValueError('Package profile does not match the bundled policy.')
     if digest(vsix) != profile['vsixSha256']:
         raise ValueError('Official package checksum mismatch; nothing installed.')
     if destination.exists():
@@ -131,10 +134,7 @@ def prepare(vsix, destination, helper, profile):
                 target.chmod(0o755 if (member.external_attr >> 16) & 0o111 else 0o644)
         vendor = extracted / 'openai.chatgpt'
         (destination / 'unpacked/extension').rename(vendor)
-        process = subprocess.run(['python3', str(helper / 'scripts/native_adapter.py'),
-                                  '--extension-dir', str(vendor)], capture_output=True, text=True, timeout=30)
-        if process.returncode:
-            raise ValueError('Adapter refused this package.')
+        apply_staged(vendor, profile, helper)
         if digest(vendor / 'out/extension.js') != profile['patchedSourceSha256']:
             raise ValueError('Unexpected patched editor checksum.')
         patched = destination / 'codex-patched.vsix'
