@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
@@ -11,6 +12,8 @@ const { readPublic043 } = require('./temp');
 const current = path.resolve(__dirname, '..');
 const oldPackage = process.env.CST_PUBLIC_043_VSIX;
 const oldSnapshot = process.env.CST_PUBLIC_043_SOURCE;
+const published044 = process.env.CST_PUBLISHED_044_VSIX;
+const candidate = process.env.CST_PUBLIC_RELEASE_VSIX;
 const ID = '00000000-0000-0000-0000-000000000001';
 const OTHER_ID = '00000000-0000-0000-0000-000000000002';
 const EDITOR = 'chatgpt.conversationEditor';
@@ -20,7 +23,7 @@ const asUri = data => ({ ...data, toString: () =>
   data.scheme + '://' + data.authority + data.path + (data.query ? '?' + data.query : '') });
 const savedKey = asUri(savedUri).toString();
 const draftKey = asUri(draftUri).toString();
-// Both releases ship this exact payload. Archive names never select source files.
+// The public releases ship this exact payload. Archive names never select source files.
 const publicPayloadNames = new Set([
   'package.json', 'package.nls.json', 'package.nls.ru.json', 'i18n.js', 'ui-language.js',
   'translations/en.json', 'translations/ru.json', 'extension.js', 'sessions.js', 'titles.js',
@@ -199,22 +202,16 @@ function fixture(read, saved = {}) {
   };
 }
 
-test('public 0.4.3 state survives 0.4.4 upgrade, history reopen and restart', async t => {
-  if (!oldPackage) {
-    t.skip('Supply the published 0.4.3 package with CST_PUBLIC_043_VSIX to run this release check.');
-    return;
-  }
-  const oldPayload = archivePayload(readPublic043(oldPackage));
-  if (oldSnapshot) compareSource(oldPayload, oldSnapshot);
+async function checkUpgrade(t, oldPayload, oldVersion) {
   const readOld = name => oldPayload.get(name);
   let readNew = sourceReader(current);
-  if (process.env.CST_PUBLIC_044_VSIX) {
-    const newPayload = archivePayload(fs.readFileSync(process.env.CST_PUBLIC_044_VSIX));
+  if (candidate) {
+    const newPayload = archivePayload(fs.readFileSync(candidate));
     compareSource(newPayload, current);
     readNew = name => newPayload.get(name);
   }
-  assert.deepEqual(extensionId(readOld), { id: 'kasiaalena.codex-session-tabs', version: '0.4.3' });
-  assert.deepEqual(extensionId(readNew), { id: 'kasiaalena.codex-session-tabs', version: '0.4.4' });
+  assert.deepEqual(extensionId(readOld), { id: 'kasiaalena.codex-session-tabs', version: oldVersion });
+  assert.deepEqual(extensionId(readNew), { id: 'kasiaalena.codex-session-tabs', version: '0.4.5' });
 
   const old = fixture(readOld); t.after(old.dispose);
   const bound = await old.addTab(asUri(savedUri));
@@ -276,4 +273,20 @@ test('public 0.4.3 state survives 0.4.4 upgrade, history reopen and restart', as
   await restarted.api.titles.persist();
   assert.deepEqual(restarted.saved, JSON.parse(nextState));
   for (const fixture of [old, window, restarted]) assert.deepEqual(fixture.messages, []);
+}
+
+test('public 0.4.3 state survives candidate upgrade, history reopen and restart', async t => {
+  if (!oldPackage) return t.skip('Supply the published 0.4.3 package with CST_PUBLIC_043_VSIX to run this release check.');
+  const oldPayload = archivePayload(readPublic043(oldPackage));
+  if (oldSnapshot) compareSource(oldPayload, oldSnapshot);
+  await checkUpgrade(t, oldPayload, '0.4.3');
+});
+
+test('published 0.4.4 state survives candidate upgrade, history reopen and restart', async t => {
+  if (!published044 || !candidate) return t.skip('Set CST_PUBLISHED_044_VSIX and CST_PUBLIC_RELEASE_VSIX to check the exact package upgrade.');
+  const archive = fs.readFileSync(published044);
+  assert.equal(createHash('sha256').update(archive).digest('hex'),
+    '7c5f9dec186e26a19c2080255191ea5febeb62cd26dc20916cef41a25c3ad271',
+    'The archive must be the exact published public 0.4.4 VSIX');
+  await checkUpgrade(t, archivePayload(archive), '0.4.4');
 });

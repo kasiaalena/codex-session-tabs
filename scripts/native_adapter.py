@@ -8,26 +8,31 @@ import sys
 from renderer_adapter import BACKUP, digest, inside, profile_for, read_optional, renderer_plan, transact
 
 ROOT = Path(__file__).resolve().parent.parent
+NATIVE_PANEL_SYMBOLS = {
+    '26.1117.31558': ('gq', 'I$', 'Nut', 'ce'),
+    '26.1120.50957': ('Rq', '$$', 'Sct', 'de'),
+}
 
 
-def patch_new_native(original):
+def patch_new_native(original, version):
     text = original.decode('utf-8')
+    route_uri, render_html, format_title, rpc_target = NATIVE_PANEL_SYMBOLS[version]
     bridge = 'require("./session-tabs-native.cjs")'
     replacements = [
         ('await this.initializeWebview(r.webview,"panel",r.onDidDispose,()=>{this.onPanelReady(r)}),i!=null&&(async()=>{',
          f'await {bridge}.attach(this,r,t.uri,i),await {bridge}.initializePanel(this,r,()=>this.initializeWebview(r.webview,"panel",r.onDidDispose,()=>{{this.onPanelReady(r)}})),i!=null&&(async()=>{{'),
         ('async handleMessage(t,r){switch(r.type){case"ready":case"request-app-server-state":break;',
          f'async handleMessage(t,r){{{bridge}.observe(this,t,r);switch(r.type){{case"ready":case"request-app-server-state":break;'),
-        ('async createNewPanel(){let t=gq("/extension/panel/new"),',
-         f'async createNewPanel(){{if(await {bridge}.openFreshPanel(this))return;let t={bridge}.freshPanelUri(gq("/extension/panel/new")),'),
-        ('case"navigate-in-new-editor-tab":{let n=gq(r.path);',
-         f'case"navigate-in-new-editor-tab":{{if(r.path==="/extension/panel/new"&&await {bridge}.openFreshPanel(this,t,r.replaceCurrentEditor))break;let n={bridge}.freshPanelUri(gq(r.path));'),
+        (f'async createNewPanel(){{let t={route_uri}("/extension/panel/new"),',
+         f'async createNewPanel(){{if(await {bridge}.openFreshPanel(this))return;let t={bridge}.freshPanelUri({route_uri}("/extension/panel/new")),'),
+        (f'case"navigate-in-new-editor-tab":{{let n={route_uri}(r.path);',
+         f'case"navigate-in-new-editor-tab":{{if(r.path==="/extension/panel/new"&&await {bridge}.openFreshPanel(this,t,r.replaceCurrentEditor))break;let n={bridge}.freshPanelUri({route_uri}(r.path));'),
         ('startup:{reach:l=>n.handleStartupPhase(l)}',
          f'startup:{{reach:l=>{{n.handleStartupPhase(l),{bridge}.startupPhase(this,t,l)}}}}'),
-        ('t.html=await I$(this.extensionUri,t,this.webviewMetaTags(t)),s.start()',
-         f't.html=await I$(this.extensionUri,t,this.webviewMetaTags(t)),{bridge}.watchPanelStartup(t,s)'),
-        ('r.title=Nut(u.get(i))', f'{bridge}.nativeTitle(this,r,Nut(u.get(i)))'),
-        ('appServerManagers:this.hostedManager', f'appServerManagers:{bridge}.hostedManagers(this.hostedManager,t,ce)'),
+        (f't.html=await {render_html}(this.extensionUri,t,this.webviewMetaTags(t)),s.start()',
+         f't.html=await {render_html}(this.extensionUri,t,this.webviewMetaTags(t)),{bridge}.watchPanelStartup(t,s)'),
+        (f'r.title={format_title}(u.get(i))', f'{bridge}.nativeTitle(this,r,{format_title}(u.get(i)))'),
+        ('appServerManagers:this.hostedManager', f'appServerManagers:{bridge}.hostedManagers(this.hostedManager,t,{rpc_target})'),
     ]
     for anchor, _ in replacements:
         if text.count(anchor) != 1:
@@ -38,8 +43,8 @@ def patch_new_native(original):
 
 
 def patch_native(original, version='26.1021.22027'):
-    if version == '26.1117.31558':
-        return patch_new_native(original)
+    if version in NATIVE_PANEL_SYMBOLS:
+        return patch_new_native(original, version)
     if version != '26.1021.22027':
         raise ValueError('Unsupported native adapter version.')
     text = original.decode('utf-8')

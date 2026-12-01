@@ -3,6 +3,7 @@ require('../i18n').setLanguage('ru');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const { createReadStream } = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
@@ -10,6 +11,7 @@ const { adapterCommands, makeTemp, readPublic043 } = require('./temp');
 const { UpdateManager, inspectInstalled, helperHash } = require('../update-core');
 const root = path.resolve(__dirname, '..');
 const version = '26.1117.31558';
+const nextVersion = '26.1120.50957';
 const sha = value => createHash('sha256').update(value).digest('hex');
 // Small invented editor with the supported call boundaries. No official bundle.
 const original = `class Editor {
@@ -188,6 +190,17 @@ test('the new public profile stays pending until the exact public artifact is ch
   assert.doesNotMatch(launcher, /use-inmemory-secretstorage|runtime-candidate/);
 });
 
+test('the 26.1120 Preview enables manual attachment only', () => {
+  const profile = require('../compatibility.json').find(profile => profile.version === nextVersion);
+  assert.equal(profile.platform, 'darwin-arm64');
+  assert.equal(profile.attachVerified, true);
+  for (const key of ['tabsVerified', 'managedInstallVerified', 'packageRestoreVerified',
+    'liveTurnVerified', 'backgroundReadyBeforeSelectionVerified']) assert.equal(profile[key], false, key);
+  assert.equal(profile.renderer, null);
+  assert.equal(profile.preview, true);
+  assert.equal(profile.runtimeVerified, undefined);
+});
+
 for (const variant of ['exact', 'native', 'bridge', 'backup', 'missing', 'renderer', 'renderer-backup',
   'renderer-revision', 'renderer-extra-field', 'manifest-extra-field', 'original']) {
   test(`pending health checks all applicable files before ${variant} status; installation gates remain closed`, async t => {
@@ -224,8 +237,10 @@ for (const variant of ['exact', 'native', 'bridge', 'backup', 'missing', 'render
 }
 
 const genuineNew = process.env.CST_GENUINE_CODEX_VSIX;
+const genuineNext = process.env.CST_GENUINE_261120_CODEX_VSIX;
 const genuineOld = process.env.CST_GENUINE_OLD_CODEX_VSIX;
 const oldCompanion = process.env.CST_PUBLIC_043_VSIX;
+const releaseCompanion = process.env.CST_PUBLIC_RELEASE_VSIX;
 const outputFiles = ['extension.js', 'extension.js.before-session-tabs', 'session-tabs-backup.json', 'session-tabs-native.cjs'];
 
 function zipMember(archive, member) {
@@ -239,10 +254,15 @@ function zipMember(archive, member) {
     archive, member], { maxBuffer: 20 * 1024 * 1024 });
 }
 
-async function genuineFixture(t, realVersion, bundle, member) {
+async function genuineFixture(t, realVersion, bundle, member, verifyArchive = false) {
   const directory = await makeTemp('genuine-codex-');
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const profile = require('../compatibility.json').find(item => item.version === realVersion);
+  if (verifyArchive) {
+    const checksum = createHash('sha256');
+    for await (const chunk of createReadStream(bundle)) checksum.update(chunk);
+    assert.equal(checksum.digest('hex'), profile.vsixSha256, 'Use the exact reviewed official archive');
+  }
   const source = zipMember(bundle, member);
   assert.equal(sha(source), profile.sourceSha256, 'The archived bytes are an exact genuine native file');
   await fs.mkdir(path.join(directory, 'out'));
@@ -260,12 +280,24 @@ async function genuineFixture(t, realVersion, bundle, member) {
     await fs.writeFile(target, original);
   }
   const actualMac = process.platform === 'darwin' && process.arch === 'arm64';
-  return { directory, profile, source, ...adapterCommands(directory, root, actualMac) };
+  return { directory, profile, source, helper: root, actualMac, ...adapterCommands(directory, root, actualMac) };
 }
 
-test('exact Codex 26.1117 attachment checks, applies once, refuses damaged state and restores genuine bytes', async t => {
-  if (!genuineNew) return t.skip('Set CST_GENUINE_CODEX_VSIX to run the exact-file release check.');
-  const f = await genuineFixture(t, version, genuineNew, process.env.CST_GENUINE_CODEX_MEMBER || 'extension/out/extension.js');
+async function packagedHelper(f, archive) {
+  const helper = path.join(f.directory, 'packaged-helper');
+  await fs.mkdir(path.join(helper, 'scripts'), { recursive: true });
+  for (const name of ['scripts/native_adapter.py', 'scripts/renderer_adapter.py', 'native-bridge.cjs', 'compatibility.json']) {
+    const contents = zipMember(archive, 'extension/' + name);
+    assert.deepEqual(contents, await fs.readFile(path.join(root, name)));
+    await fs.writeFile(path.join(helper, name), contents);
+  }
+  const pkg = JSON.parse(zipMember(archive, 'extension/package.json'));
+  assert.equal(pkg.publisher + '.' + pkg.name, 'kasiaalena.codex-session-tabs');
+  assert.equal(pkg.version, '0.4.5');
+  return { ...f, helper, ...adapterCommands(f.directory, helper, f.actualMac) };
+}
+
+async function checkExactAttachment(f) {
   const out = path.join(f.directory, 'out');
   const file = name => path.join(out, name);
   const first = f.inspect();
@@ -291,18 +323,33 @@ profile=native.profile_for(native.ROOT,sys.argv[3])
 try:native.attach(Path(sys.argv[2]),profile,expected_token=sys.argv[4])
 except OSError:pass
 else:raise AssertionError('Injected write failure did not stop attachment')`;
-  execFileSync('python3', ['-B', '-c', failedWrite, path.join(root, 'scripts'), f.directory, version, first.token]);
+  execFileSync('python3', ['-B', '-c', failedWrite, path.join(f.helper, 'scripts'), f.directory, f.profile.version, first.token]);
   assert.deepEqual(await fs.readdir(out), ['extension.js']);
   assert.deepEqual(await fs.readFile(file('extension.js')), f.source);
   const apply = JSON.parse(f.execute('--attach', first.token));
   assert.equal(apply.status, 'original');
-  assert.equal(sha(await fs.readFile(file('extension.js'))), f.profile.patchedSourceSha256);
+  const patched = await fs.readFile(file('extension.js'));
+  assert.equal(sha(patched), f.profile.patchedSourceSha256);
+  // These aliases are taken from each exact official bundle's RPC definition,
+  // independently of the adapter. The other version's alias can still parse as JavaScript.
+  const [rpcTarget, rpcImplementation] = f.profile.version === nextVersion ? ['de', 'hO'] : ['ce', 'oO'];
+  const officialSource = f.source.toString('utf8');
+  assert.ok(officialSource.includes(`${rpcTarget}=${rpcImplementation}})`));
+  assert.match(officialSource, new RegExp(`instanceof ${rpcImplementation}\\?"rpc-target"`));
+  const wrapper = `appServerManagers:require("./session-tabs-native.cjs").hostedManagers(this.hostedManager,t,${rpcTarget})`;
+  assert.equal(patched.toString('utf8').split(wrapper).length - 1, 1,
+    'The hosted manager wrapper must extend the official version’s actual RpcTarget');
+  execFileSync(process.execPath, ['--check', file('extension.js')]);
   assert.deepEqual(await fs.readFile(file('extension.js.before-session-tabs')), f.source);
-  const before = await Promise.all(outputFiles.map(async name => (await fs.stat(file(name), { bigint: true })).mtimeNs));
+  const snapshot = () => Promise.all(outputFiles.map(async name => {
+    const st = await fs.stat(file(name), { bigint: true });
+    return [sha(await fs.readFile(file(name))), st.ino, st.mode, st.mtimeNs];
+  }));
+  const before = await snapshot();
   const attached = f.inspect();
   assert.equal(attached.status, 'attached');
   assert.equal(JSON.parse(f.execute('--attach', attached.token)).status, 'attached');
-  assert.deepEqual(await Promise.all(outputFiles.map(async name => (await fs.stat(file(name), { bigint: true })).mtimeNs)), before);
+  assert.deepEqual(await snapshot(), before);
   for (const name of outputFiles.slice(1)) {
     const bytes = await fs.readFile(file(name));
     await fs.unlink(file(name));
@@ -311,6 +358,7 @@ else:raise AssertionError('Injected write failure did not stop attachment')`;
     await fs.writeFile(file(name), 'damaged');
     assert.notEqual(f.refuse('--inspect-attachment').status, 0);
     assert.notEqual(f.refuse('--attach', attached.token).status, 0);
+    assert.notEqual(f.refuse('--restore').status, 0);
     assert.equal(await fs.readFile(file(name), 'utf8'), 'damaged');
     assert.equal(sha(await fs.readFile(file('extension.js'))), f.profile.patchedSourceSha256);
     await fs.writeFile(file(name), bytes);
@@ -318,6 +366,36 @@ else:raise AssertionError('Injected write failure did not stop attachment')`;
   f.execute('--restore');
   assert.deepEqual(await fs.readdir(out), ['extension.js']);
   assert.deepEqual(await fs.readFile(file('extension.js')), f.source);
+}
+
+test('exact Codex 26.1117 attachment checks, applies once, refuses damaged state and restores genuine bytes', async t => {
+  if (!genuineNew) return t.skip('Set CST_GENUINE_CODEX_VSIX to run the exact-file release check.');
+  const f = await genuineFixture(t, version, genuineNew, process.env.CST_GENUINE_CODEX_MEMBER || 'extension/out/extension.js');
+  await checkExactAttachment(f);
+});
+
+test('the public 0.4.5 VSIX attaches to exact Codex 26.1120 and restores the original', async t => {
+  if (!genuineNext || !releaseCompanion) return t.skip('Set CST_GENUINE_261120_CODEX_VSIX and CST_PUBLIC_RELEASE_VSIX to run the exact-package release check.');
+  const f = await genuineFixture(t, nextVersion, genuineNext, 'extension/out/extension.js', true);
+  const exact = await packagedHelper(f, await fs.readFile(releaseCompanion));
+  await checkExactAttachment(exact);
+});
+
+test('disabling attachment for the 26.1120 fixture refuses to write the genuine file', async t => {
+  if (!genuineNext) return t.skip('Set CST_GENUINE_261120_CODEX_VSIX to run the exact-file gate check.');
+  const f = await genuineFixture(t, nextVersion, genuineNext, 'extension/out/extension.js', true);
+  const fixtureHelper = path.join(f.directory, 'disabled-helper');
+  await fs.mkdir(path.join(fixtureHelper, 'scripts'), { recursive: true });
+  for (const name of ['scripts/native_adapter.py', 'scripts/renderer_adapter.py', 'native-bridge.cjs']) {
+    await fs.copyFile(path.join(root, name), path.join(fixtureHelper, name));
+  }
+  await fs.writeFile(path.join(fixtureHelper, 'compatibility.json'), JSON.stringify([{ ...f.profile, attachVerified: false }]));
+  Object.assign(f, adapterCommands(f.directory, fixtureHelper, f.actualMac));
+  assert.match(f.refuse('--inspect-attachment').stderr, /Attachment has not been verified/);
+  assert.match(f.refuse('--attach', 'not-a-token').stderr, /Attachment has not been verified/);
+  assert.equal(JSON.parse(f.execute('--check')).alreadyInstalled, false);
+  assert.deepEqual(await fs.readdir(path.join(f.directory, 'out')), ['extension.js']);
+  assert.deepEqual(await fs.readFile(path.join(f.directory, 'out/extension.js')), f.source);
 });
 
 test('exact public 0.4.3 adapter refreshes its known bridge and keeps the old Codex and renderer bytes', async t => {

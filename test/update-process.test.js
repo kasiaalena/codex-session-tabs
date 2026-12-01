@@ -216,13 +216,21 @@ test('palette and shield reject unknown Marketplace versions and older targets w
   assert.equal((await shield()).status, 'unsupported');
   f.setLatest('26.1117.31558');
   assert.equal((await update()).status, 'unsupported', 'Known attachment-only profile is not a managed fallback');
+  f.setLatest('26.1120.50957');
+  assert.equal((await update()).status, 'unsupported', 'The attachment-only profile cannot reach the managed package pipeline');
   f.setLatest('26.1021.22027');
-  for (const entry of [update, shield]) {
-    const result = await entry();
-    assert.equal(result.status, 'error');
-    assert.match(result.message, /26\.1117\.31558.*26\.1021\.22027/);
+  for (const installed of ['26.1117.31558', '26.1120.50957']) {
+    f.setInstalled(installed);
+    for (const entry of [update, shield]) {
+      const result = await entry();
+      assert.equal(result.status, 'error');
+      assert.ok(result.message.indexOf(installed) >= 0);
+      assert.ok(result.message.indexOf('26.1021.22027') > result.message.indexOf(installed));
+    }
   }
-  assert.deepEqual(f.processes, Array(5).fill('--latest'));
+  const attach = f.commands.get('codexSessionTabs.attach');
+  assert.equal((await attach()).status, 'cancelled', 'Attachment asks for confirmation independently of the managed package gate');
+  assert.deepEqual(f.processes, [...Array(8).fill('--latest'), '--inspect-attachment']);
   assert.deepEqual(f.pipeline, []);
 });
 

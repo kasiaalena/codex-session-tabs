@@ -4,11 +4,11 @@ English · [Русский](README.ru.md)
 
 Independent Codex editor tabs, an open-sessions sidebar, short titles and orange completion indicators for VS Code. An unofficial companion to the OpenAI Codex extension; this project is not affiliated with or supported by OpenAI.
 
-**Target environment:** local VS Code **1.148.0+** on macOS with Apple silicon, native Python **3.9+** and the system `/usr/bin/sqlite3`. This raises the VS Code minimum from 1.106 in 0.4.3. The attachment command supports the exact reviewed builds of Codex **26.1117.31558** and **26.1021.22027**. Other platforms and remote extension hosts are outside the support scope.
+**Target environment:** local VS Code **1.148.0+** on macOS with Apple silicon, native Python **3.9+** and the system `/usr/bin/sqlite3`. This raises the VS Code minimum from 1.106 in 0.4.3. The attachment command supports the exact reviewed builds of Codex **26.1120.50957**, **26.1117.31558** and **26.1021.22027**. Other platforms and remote extension hosts are outside the support scope.
 
-**Preview 0.4.4.** Download `codex-session-tabs-0.4.4.vsix` and `SHA256SUMS.txt` together from [Releases](https://github.com/kasiaalena/codex-session-tabs/releases). The package ID is `kasiaalena.codex-session-tabs`. Before replacing an earlier local installation with a different ID, prepare and verify a separate transfer of its state.
+**Preview 0.4.5.** Download `codex-session-tabs-0.4.5.vsix` and `SHA256SUMS.txt` together from [Releases](https://github.com/kasiaalena/codex-session-tabs/releases). The package ID is `kasiaalena.codex-session-tabs`. Before replacing an earlier local installation with a different ID, prepare and verify a separate transfer of its state.
 
-**Compatibility preview.** For Codex **26.1117.31558**, we tested first attachment in an isolated stable VS Code with the public package and the original official Codex files. After restarting VS Code, repeating the command reported that tabs were already attached and left the adapter files intact. A separate window reload confirmed that the Codex interface loaded with the adapter. Everyday tab use was checked in a working window with the same code under the existing private extension ID. Restoring the original files was checked on copies. Built-in installation and recovery of a saved package for this Codex version remain unverified. Codex **26.1120.50957** is outside this Preview's support scope.
+**Compatibility preview.** For Codex **26.1120.50957**, a prerelease package with the same adapter passed first attachment, window reload and repeat attachment in a separate stable VS Code with the original official files. Repeat attachment left the adapter files intact. The exact public 0.4.5 VSIX passed file and upgrade checks without opening a working window. Two existing conversations opened with their previous messages in a signed-in working window using the same adapter under a private extension ID. The public package remains a Preview. Built-in Codex installation and recovery of a saved package are unavailable for **26.1120.50957** and **26.1117.31558**.
 
 ## Features
 
@@ -37,7 +37,7 @@ The selection immediately changes the companion's commands, menus, sections, not
 3. Wait for current Codex replies to finish. Open the Command Palette and choose **Codex: Attach tabs to installed Codex**. Review the installed version and confirm. The command checks the original files, saves a backup and applies the adapter to that version. Running it again leaves a complete, current adapter alone.
 4. Use **Reload window** when offered, or run **Developer: Reload Window** after current replies finish.
 
-If you are upgrading the public edition from 0.4.3, install the new VSIX under the same ID. Run **Attach tabs to installed Codex** to refresh the exact previous adapter. Your tab identities, manual titles, drafts and unread indicators carry over. A local installation with another ID needs a separate transfer.
+If you are upgrading the public edition from 0.4.3 or 0.4.4, install the new VSIX under the same ID. Run **Attach tabs to installed Codex** to attach tabs to the installed Codex or confirm the existing adapter is current. After an official Codex update, tabs may be unavailable until you attach and reload. Your tab identities, manual titles, drafts and unread indicators carry over. A local installation with another ID needs a separate transfer.
 
 Attachment leaves the installed Codex version and VS Code update settings as they are. A later official update can remove the adapter or bring in an unsupported version. The shield reports the current state. Attachment stops if files or backups are missing from a previously patched installation, modified or for a different build.
 
@@ -66,11 +66,11 @@ npm test
 npm run package
 ```
 
-Packaging uses the Python standard library and downloads no build dependencies. Output: `dist/codex-session-tabs-0.4.4.vsix`. You can also run `python3 scripts/package.py` without npm.
+Packaging uses the Python standard library and downloads no build dependencies. Output: `dist/codex-session-tabs-0.4.5.vsix`. You can also run `python3 scripts/package.py` without npm.
 
 `npm test` uses small artificial fixtures in system temporary storage. It does not use real Codex history or launch GUI windows. The runtime protection check uses a separate empty profile.
 
-The release checks use local inputs. Set `CST_PUBLIC_043_VSIX` to the published 0.4.3 companion, `CST_GENUINE_CODEX_VSIX` to an exact Codex 26.1117.31558 archive and `CST_GENUINE_OLD_CODEX_VSIX` to the official 26.1021.22027 archive. For the new archive, `CST_GENUINE_CODEX_MEMBER` defaults to `extension/out/extension.js`. Set it to the unmodified native member if using a locally preserved backup. Optionally set `CST_PUBLIC_043_SOURCE` to the saved 0.4.3 source directory to compare it with the verified old package. To compare the new package with the source, also set `CST_PUBLIC_044_VSIX` to the generated 0.4.4 VSIX, normally `dist/codex-session-tabs-0.4.4.vsix`. The tests report skipped checks when the required archives are unavailable. Keep official archives outside the published source and release.
+The release checks use local inputs. Set `CST_PUBLIC_043_VSIX` to the published 0.4.3 companion, `CST_GENUINE_CODEX_VSIX` to an exact Codex 26.1117.31558 archive and `CST_GENUINE_OLD_CODEX_VSIX` to the official 26.1021.22027 archive. For the new archive, `CST_GENUINE_CODEX_MEMBER` defaults to `extension/out/extension.js`. Set it to the unmodified native member if using a locally preserved backup. Optionally set `CST_PUBLIC_043_SOURCE` to the saved 0.4.3 source directory to compare it with the verified old package. To compare the new package with the source, set `CST_PUBLIC_RELEASE_VSIX` to the generated release VSIX, normally `dist/codex-session-tabs-0.4.5.vsix`. Set `CST_PUBLISHED_044_VSIX` to the published 0.4.4 companion and `CST_GENUINE_261120_CODEX_VSIX` to the exact official 26.1120.50957 archive for the new upgrade and attachment checks. The tests report skipped checks when the required archives are unavailable. Keep official archives outside the published source and release.
 
 ### Regression checks before each change
 
@@ -113,4 +113,4 @@ Then uninstall **Codex Session Tabs** in VS Code and reload after current replie
 
 [MIT](LICENSE) for this companion's code. The official extension and OpenAI artwork are separate; OpenAI and Codex names belong to their owners.
 
-Last modified: 2026-11-30 11:19 MSK.
+Last modified: 2026-12-01 12:27 MSK.

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.5 – Preview
+
+Updated 2026-12-01 12:24 MSK.
+
+- Add manual tab attachment for OpenAI Codex 26.1120.50957 on Apple silicon. The adapter selects the RPC class for that exact build.
+- Verify upgrades from the public 0.4.4 package with saved tab identities, titles, drafts and unread indicators.
+- Keep the 26.1120.50957 profile in Preview. Built-in Codex installation and saved-package recovery for this build remain unavailable.
+
 ## 0.4.4 – Preview
 
 - Bind new conversations created through panel-scoped hosted RPC without changing callback/capability ownership, returned results or native errors; retain the legacy message path.

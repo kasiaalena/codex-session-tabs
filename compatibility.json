@@ -35,5 +35,21 @@
     "liveTurnVerified": false,
     "backgroundReadyBeforeSelectionVerified": false,
     "preview": true
+  },
+  {
+    "version": "26.1120.50957",
+    "platform": "darwin-arm64",
+    "vsixSha256": "77aea6f6928536d59f7e4c89c4f4027a74831cacffa7d510905bc10a0b2e9afc",
+    "sourceSha256": "0d442f72231e0e93e3479d74a7e8b9f3dccb0f4054762be3a57b14fc9aea1590",
+    "patchedSourceSha256": "125828015d03e3218a5ad271b8ca3f97462aa1d922f702305b9c30c44de61fbb",
+    "renderer": null,
+    "rendererStrategy": "unmodified-for-measurement",
+    "tabsVerified": false,
+    "attachVerified": true,
+    "managedInstallVerified": false,
+    "packageRestoreVerified": false,
+    "liveTurnVerified": false,
+    "backgroundReadyBeforeSelectionVerified": false,
+    "preview": true
   }
 ]
