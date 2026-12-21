@@ -2,11 +2,14 @@
 
 ## 0.4.5 – Preview
 
-Updated 2026-12-01 12:24 MSK.
+Updated 2026-12-21 20:14 MSK.
 
 - Add manual tab attachment for OpenAI Codex 26.1120.50957 on Apple silicon. The adapter selects the RPC class for that exact build.
 - Verify upgrades from the public 0.4.4 package with saved tab identities, titles, drafts and unread indicators.
-- Keep the 26.1120.50957 profile in Preview. Built-in Codex installation and saved-package recovery for this build remain unavailable.
+- Enable the independently tested installation and saved-package recovery for 26.1120.50957 and 26.1117.31558. Set up protection saves the installed version without changing it. Both tab profiles remain in Preview.
+- Offer a manual choice of verified Codex versions and prevent unintended downgrades.
+- Correct SSH-window status notices and close isolated verification windows cleanly.
+- Fix renaming from the editor-tab context menu so it opens the name input and does not use VS Code selection metadata as the title.
 
 ## 0.4.4 – Preview
 

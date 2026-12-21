@@ -8,7 +8,7 @@ Independent Codex editor tabs, an open-sessions sidebar, short titles and orange
 
 **Preview 0.4.5.** Download `codex-session-tabs-0.4.5.vsix` and `SHA256SUMS.txt` together from [Releases](https://github.com/kasiaalena/codex-session-tabs/releases). The package ID is `kasiaalena.codex-session-tabs`. Before replacing an earlier local installation with a different ID, prepare and verify a separate transfer of its state.
 
-**Compatibility preview.** For Codex **26.1120.50957**, a prerelease package with the same adapter passed first attachment, window reload and repeat attachment in a separate stable VS Code with the original official files. Repeat attachment left the adapter files intact. The exact public 0.4.5 VSIX passed file and upgrade checks without opening a working window. Two existing conversations opened with their previous messages in a signed-in working window using the same adapter under a private extension ID. The public package remains a Preview. Built-in Codex installation and recovery of a saved package are unavailable for **26.1120.50957** and **26.1117.31558**.
+**Compatibility preview.** For Codex **26.1120.50957**, a prerelease package with the same adapter passed first attachment, window reload and repeat attachment in a separate stable VS Code with the original official files. Repeat attachment left the adapter files intact. The exact public 0.4.5 VSIX passed file and upgrade checks without opening a working window. Two existing conversations opened with their previous messages in a signed-in working window using the same adapter under a private extension ID. The public package remains a Preview. For **26.1120.50957** and **26.1117.31558**, the shield offers **Set up protection** to save a verified copy of the installed version. **Restore** reinstalls a saved, verified version after confirmation. Built-in updates still select the latest stable Marketplace version and refuse an automatic downgrade.
 
 ## Features
 
@@ -41,11 +41,15 @@ If you are upgrading the public edition from 0.4.3 or 0.4.4, install the new VSI
 
 Attachment leaves the installed Codex version and VS Code update settings as they are. A later official update can remove the adapter or bring in an unsupported version. The shield reports the current state. Attachment stops if files or backups are missing from a previously patched installation, modified or for a different build.
 
-## Update or restore a saved Codex package
+## Install, update or restore Codex
 
-**Codex: Check and update Codex** uses the exact latest stable Marketplace version only if its built-in installation is verified and it is at least as new as your installed Codex. The check can download about 400 MB, use temporary disk space and briefly open a separate VS Code window on supported profiles. No download or check of an older substitute is started when the latest version is unsupported.
+**Codex: Check and update Codex** uses the exact latest stable Marketplace version only if its built-in installation is verified and it is at least as new as your installed Codex. No download or check of an older substitute is started when the latest version is unsupported.
 
-**Codex: Restore verified Codex** checks a saved package against its checksum and the current companion build. It works only for a separately verified recovery profile. A replacement prompt names both versions and requires your confirmation. A backup made by the attachment command restores original files for the same version through the clean-removal process below. An earlier companion's cached recovery package requires current proof before it can be used again.
+**Codex: Install a verified Codex version** lets you choose a version whose installation has been verified. Versions older than your installed Codex are excluded. Choosing the installed version reinstalls it. The command downloads the selected version from the official Visual Studio Marketplace, verifies the package and asks you to confirm before installing.
+
+Both installation commands can download a package of about 400 MB, use temporary disk space and briefly open a separate VS Code window to check the package.
+
+**Codex: Restore verified Codex** checks a locally saved package against its checksum and the current companion build. It works only for a separately verified recovery profile. A replacement prompt names both versions and requires your confirmation. A backup made by the attachment command restores original files for the same version through the clean-removal process below. An earlier companion's cached recovery package requires current proof before it can be used again.
 
 ## History and privacy
 

@@ -30,6 +30,7 @@
     "onCommand:codexSessionTabs.nativeNewPanel",
     "onCommand:codexSessionTabs.attach",
     "onCommand:codexSessionTabs.checkUpdate",
+    "onCommand:codexSessionTabs.installVerified",
     "onCommand:codexSessionTabs.restoreCodex",
     "onCommand:codexSessionTabs.updateStatus",
     "onCommand:codexSessionTabs.open",
@@ -65,6 +66,16 @@
         "title": "Проверить и обновить Codex",
         "category": "Codex",
         "icon": "$(shield)"
+      },
+      {
+        "command": "codexSessionTabs.installVerified.en",
+        "title": "Install a verified Codex version",
+        "category": "Codex"
+      },
+      {
+        "command": "codexSessionTabs.installVerified.ru",
+        "title": "Установить проверенную версию Codex",
+        "category": "Codex"
       },
       {
         "command": "codexSessionTabs.restoreCodex.en",
@@ -328,6 +339,14 @@
         },
         {
           "command": "codexSessionTabs.checkUpdate.ru",
+          "when": "codexSessionTabs.uiLanguage == ru"
+        },
+        {
+          "command": "codexSessionTabs.installVerified.en",
+          "when": "codexSessionTabs.uiLanguage == en"
+        },
+        {
+          "command": "codexSessionTabs.installVerified.ru",
           "when": "codexSessionTabs.uiLanguage == ru"
         },
         {

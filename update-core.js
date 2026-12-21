@@ -278,9 +278,11 @@ class UpdateManager {
       const approval = await this.recoveryApproval.get(build);
       if (typeof receipt.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.sha256) || profile?.packageRestoreVerified !== true
         || approval?.sha256 !== receipt.sha256 || approval.version !== receipt.version || approval.helper !== receipt.helper
+        || approval.receiptId !== receipt.receiptId
+        || (receipt.receiptId !== undefined && (typeof receipt.receiptId !== 'string' || !/^[a-f0-9-]{36}$/.test(receipt.receiptId)))
         || receipt.helper !== build) return undefined;
       const file = path.join(this.storage, `${receipt.sha256}.vsix`);
-      return { version: receipt.version, helper: receipt.helper, sha256: receipt.sha256, file };
+      return { version: receipt.version, helper: receipt.helper, sha256: receipt.sha256, receiptId: receipt.receiptId, file };
     } catch { return undefined; }
   }
   async recovery() {
@@ -289,16 +291,72 @@ class UpdateManager {
       if (saved && await hashFile(saved.file) === saved.sha256) return saved;
     } catch { /* A changed cache cannot be offered for restoration. */ }
   }
-  async run(version, signal) {
+  async publishSetupRecovery(job, record, checkTarget) {
+    // A fresh ID keeps an approval from activating a receipt left by an earlier attempt.
+    const approval = { ...record, receiptId: randomUUID() };
+    const staged = path.join(job, 'verified-recovery.json');
+    const receipt = this.receiptFile(approval.helper);
+    await atomicJson(staged, { ...approval, verifiedAt: new Date().toISOString() });
+    const owned = await fs.lstat(staged);
+    const previous = await this.recovery();
+    await checkTarget();
+    if (previous) return { status: 'recovery-kept', version: previous.version };
+
+    await this.recoveryApproval.save(approval);
+    const recorded = await this.recoveryApproval.get(approval.helper);
+    if (!Object.keys(approval).every(key => recorded?.[key] === approval[key])) throw new Error(t('update.setupUnverified'));
+    const existing = await this.recovery();
+    await checkTarget();
+    if (existing) return { status: 'recovery-kept', version: existing.version };
+    await fs.rename(staged, receipt);
+
+    try {
+      const saved = await this.recovery();
+      if (saved?.receiptId !== approval.receiptId || saved.version !== approval.version
+          || saved.sha256 !== approval.sha256 || saved.helper !== approval.helper) throw new Error(t('update.setupUnverified'));
+      await checkTarget();
+      return { status: 'recovery-saved', version: approval.version };
+    } catch (error) {
+      try {
+        const current = await fs.lstat(receipt);
+        if (current.isFile() && current.dev === owned.dev && current.ino === owned.ino) await fs.unlink(receipt);
+      } catch { /* Leave a changed or inaccessible receipt alone. */ }
+      throw error;
+    }
+  }
+  async run(version, signal, { saveOnly = false, expectedInstalled } = {}) {
     return this.locked(async () => {
       if (this.isBusy()) throw new Error(t('update.waitForReplies'));
       const profile = profileFor(this.profiles, version);
       if (!profile) throw new Error(t('update.unsupported', { version }));
       if (profile.managedInstallVerified !== true) throw new Error(t('update.pending'));
-      assertNoDowngrade(version, await this.getInstalledVersion());
+      if (saveOnly && profile.packageRestoreVerified !== true) throw new Error(t('update.setupUnavailable', { version }));
+      signal?.throwIfAborted();
+      const readInstalled = async () => {
+        const installed = await this.getInstalledVersion();
+        if (expectedInstalled !== undefined && installed !== expectedInstalled) {
+          throw new Error(t('update.verifiedInstallChanged'));
+        }
+        return installed;
+      };
+      const installed = await readInstalled();
+      if (saveOnly && version !== installed) throw new Error(t('update.setupVersionChanged', { version }));
+      assertNoDowngrade(version, installed);
       const build = await helperHash(this.helper);
+      const checkSaveTarget = saveOnly ? async () => {
+        if (await helperHash(this.helper) !== build) throw new Error(t('update.setupChanged'));
+        if (await this.getInstalledVersion() !== version) throw new Error(t('update.setupVersionChanged', { version }));
+        signal?.throwIfAborted();
+        if (this.isBusy()) throw new Error(t('update.waitForReplies'));
+      } : undefined;
+      if (saveOnly) {
+        const saved = await this.recovery();
+        await checkSaveTarget();
+        if (saved) return { status: 'recovery-kept', version: saved.version };
+      }
       return this.withJob(async job => {
       const original = path.join(job, 'official.vsix');
+      if (expectedInstalled !== undefined) await readInstalled();
       await this.download(profile, original, signal);
       signal?.throwIfAborted();
       // Verify again independently of the downloader and before extraction/execution.
@@ -324,18 +382,26 @@ class UpdateManager {
       signal?.throwIfAborted();
       if (this.isBusy()) throw new Error(t('update.sessionStarted'));
       // Only a profile with independent restore evidence may become a recovery.
-      if (profile.packageRestoreVerified === true && !await this.recovery()) {
-        const cached = path.join(this.storage, `${candidateHash}.vsix`);
-        try { await copyRegular(candidate.vsix, cached); }
-        catch (error) { if (error.code !== 'EEXIST' || await hashFile(cached) !== candidateHash) throw error; }
-        if (await hashFile(cached) !== candidateHash) throw new Error(t('update.savedChanged'));
-        const approval = { version, sha256: candidateHash, helper: build };
-        await atomicJson(this.receiptFile(build), { ...approval, verifiedAt: new Date().toISOString() });
-        await this.recoveryApproval.save(approval);
+      if (profile.packageRestoreVerified === true) {
+        const saved = await this.recovery();
+        await checkSaveTarget?.();
+        if (saveOnly && saved) return { status: 'recovery-kept', version: saved.version };
+        if (!saved) {
+          const cached = path.join(this.storage, `${candidateHash}.vsix`);
+          try { await copyRegular(candidate.vsix, cached); }
+          catch (error) { if (error.code !== 'EEXIST' || await hashFile(cached) !== candidateHash) throw error; }
+          if (await hashFile(cached) !== candidateHash) throw new Error(t('update.savedChanged'));
+          const approval = { version, sha256: candidateHash, helper: build };
+          if (saveOnly) return this.publishSetupRecovery(job, approval, checkSaveTarget);
+          await atomicJson(this.receiptFile(build), { ...approval, verifiedAt: new Date().toISOString() });
+          await this.recoveryApproval.save(approval);
+        }
       }
+      if (saveOnly) throw new Error(t('update.setupUnavailable', { version }));
+      if (expectedInstalled !== undefined) await readInstalled();
       if (!await this.confirmInstall(version)) return { status: 'verified', version };
       if (await hashFile(candidate.vsix) !== candidateHash || await helperHash(this.helper) !== build) throw new Error(t('update.savedChanged'));
-      assertNoDowngrade(version, await this.getInstalledVersion());
+      assertNoDowngrade(version, await readInstalled());
       if (this.isBusy()) throw new Error(t('update.busy'));
       signal?.throwIfAborted();
       try { await this.install(candidate.vsix, version); }
@@ -361,7 +427,7 @@ class UpdateManager {
         } catch { throw new Error(t('update.restorePostponed')); }
         const stillSaved = await this.approvedRecovery();
         if (stillSaved?.sha256 !== saved.sha256 || stillSaved.version !== saved.version
-          || stillSaved.helper !== saved.helper) throw new Error(t('update.restorePostponed'));
+          || stillSaved.helper !== saved.helper || stillSaved.receiptId !== saved.receiptId) throw new Error(t('update.restorePostponed'));
         const current = await this.getInstalledVersion();
         if (this.isBusy() || current !== installed) throw new Error(t('update.restorePostponed'));
         await this.install(staged, saved.version);

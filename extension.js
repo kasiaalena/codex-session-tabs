@@ -290,14 +290,20 @@ function activate(context) {
     }),
     vscode.commands.registerCommand('codexSessionTabs.rename', safe(async (row, newName) => {
       const rows = openTabs();
-      if (row?.scheme) row = rows.find(item => item.uri.toString() === row.toString());
-      if (!row?.key) row = rows.find(item => item.tab === vscode.window.tabGroups.activeTabGroup.activeTab);
+      if (row?.scheme || row?.key) {
+        const key = row.scheme ? row.toString() : row.key;
+        row = rows.find(item => item.key === key);
+        if (!row) return;
+      } else {
+        row = rows.find(item => item.tab === vscode.window.tabGroups.activeTabGroup.activeTab);
+      }
       if (!row) {
         const selected = await vscode.window.showQuickPick(rows.map(item => ({ label: item.title, row: item })), { title: t('rename.choose') });
         row = selected?.row;
       }
       if (!row) return;
-      const name = newName ?? await vscode.window.showInputBox({
+      // VS Code editor context menus may pass selection metadata as the second argument.
+      const name = typeof newName === 'string' ? newName : await vscode.window.showInputBox({
         title: t('rename.title'), value: row.title,
         prompt: t('rename.prompt'),
         validateInput: value => !value.trim() ? t('rename.required') : value.trim().length > 120 ? t('rename.tooLong') : undefined,

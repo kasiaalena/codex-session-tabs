@@ -17,6 +17,7 @@ function clock() {
     return id;
   };
   return {
+    now: () => now,
     setTimeout: (fn, delay) => schedule(fn, delay),
     clearTimeout: id => jobs.delete(id),
     setInterval: (fn, delay) => schedule(fn, delay, true),
@@ -57,6 +58,8 @@ async function fixture(saved = new Map(), { beforeWrite = async () => {} } = {})
   });
   const group = { tabs, activeTab: tabs[0], viewColumn: 1 };
   const commands = new Map();
+  const notifications = [];
+  let uriHandler;
   const bindingJobs = [];
   const panels = new Map();
   const closeByTab = new Map();
@@ -65,7 +68,7 @@ async function fixture(saved = new Map(), { beforeWrite = async () => {} } = {})
     ViewColumn: { Active: -1 },
     extensions: { getExtension: () => ({ isActive: true,
       packageJSON: { contributes: { customEditors: [{ viewType: 'chatgpt.conversationEditor' }] } } }) },
-    Uri: { from: value => ({ ...value, toString: () => `${value.scheme}://${value.authority}${value.path}` }) },
+    Uri: { from: value => ({ ...value, toString: () => `${value.scheme}://${value.authority}${value.path}${value.query ? '?' + value.query : ''}` }) },
     EventEmitter, TabInputCustom,
     TreeItem: class { constructor(label) { this.label = label; } },
     ThemeIcon: class { constructor(id) { this.id = id; } },
@@ -86,7 +89,8 @@ async function fixture(saved = new Map(), { beforeWrite = async () => {} } = {})
           return true;
         } },
       createOutputChannel: () => ({ appendLine() {}, dispose() {} }),
-      registerUriHandler: () => ({ dispose() {} }),
+      registerUriHandler: handler => { uriHandler = handler; return { dispose() {} }; },
+      showErrorMessage: async message => { notifications.push(message); },
       createTreeView: () => ({ visible: true, onDidChangeVisibility: new EventEmitter().event, dispose() {} }),
     },
     commands: {
@@ -119,7 +123,9 @@ async function fixture(saved = new Map(), { beforeWrite = async () => {} } = {})
     if (name === './ui-language') return { activateLanguage: () => ({ ready: Promise.resolve() }) };
     return name.startsWith('./') ? require(path.join(__dirname, '..', name)) : require(name);
   };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../extension.js'), 'utf8'), { module, require: localRequire, ...timers });
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../extension.js'), 'utf8'), {
+    module, require: localRequire, ...timers, Date: { now: timers.now },
+  });
   const api = module.exports.activate(context);
   await api.titles.options.iconsReady;
   const activateTab = index => { group.activeTab = tabs[index]; events.tabs.fire({ changed: [tabs[index]] }); };
@@ -147,7 +153,7 @@ async function fixture(saved = new Map(), { beforeWrite = async () => {} } = {})
     closeByTab.set(tab, close);
     return { panel, binding, close };
   };
-  return { api, saved, commands, timers, events, vscode, attach, activateTab, panels, icons, bridge, owner, tabs,
+  return { api, saved, commands, timers, events, vscode, attach, activateTab, panels, icons, bridge, owner, tabs, notifications, uriHandler,
     settleBindings: () => Promise.all(bindingJobs),
     activity: (id, phase, turnId = 'synthetic-turn') => observer.onNotification({ method: 'turn/' + phase, params: { threadId: id, turn: { id: turnId } } }),
     dispose: () => { for (const subscription of [...context.subscriptions].reverse()) subscription.dispose?.(); },
@@ -182,6 +188,128 @@ function connect(f, panel) {
   return { native, services, manager: selected };
 }
 async function flush() { for (let count = 0; count < 12; count++) await Promise.resolve(); }
+
+test('registered links focus the list and history, open the correct conversation and reject invalid routes', async t => {
+  const f = await fixture(); t.after(f.dispose);
+  const focused = [];
+  f.commands.set('codexSessionTabs.sessions.focus', () => focused.push('sessions'));
+  f.commands.set('codexSessionTabs.history.focus', () => focused.push('history'));
+  await f.uriHandler.handleUri({ path: '/sessions' });
+  await f.uriHandler.handleUri({ path: '/history' });
+  assert.deepEqual(focused, ['sessions', 'history']);
+  const initialTabs = f.tabs.length;
+  await f.uriHandler.handleUri({ path: '/session/1111' });
+  await f.uriHandler.handleUri({ path: '/unrecognized' });
+  assert.equal(f.notifications.length, 1);
+  assert.equal(f.tabs.length, initialTabs);
+  const savedUri = await f.uriHandler.handleUri({ path: '/session/' + IDS[0] });
+  assert.equal(savedUri.path, '/local/' + IDS[0]);
+  await f.uriHandler.handleUri({ path: '/session/' + IDS[0] });
+  assert.equal(f.tabs.length, initialTabs + 1);
+  const pending = f.uriHandler.handleUri({ path: '/new' });
+  await flush();
+  const draft = f.tabs.at(-1);
+  assert.equal(draft.input.uri.path, '/extension/panel/new');
+  assert.match(draft.input.uri.query, /^sessionTab=/);
+  f.api.titles.bindings.set(draft.input.uri.toString(), { isReady: () => true });
+  await f.timers.tick(100);
+  assert.equal(await pending, draft.input.uri);
+});
+
+test('closing a pending draft reports the error through the VS Code notification API', async t => {
+  const f = await fixture(); t.after(f.dispose);
+  const old = [...f.tabs];
+  const pending = f.vscode.commands.executeCommand('codexSessionTabs.nativeNewPanel');
+  await flush();
+  assert.equal(f.tabs.length, old.length + 1);
+  f.tabs.pop();
+  await f.timers.tick(100);
+  assert.equal((await pending).opened, false);
+  assert.deepEqual(f.tabs, old);
+  assert.equal(f.notifications.length, 1);
+  assert.match(f.notifications[0], /создание нового диалога отменено|new chat.*can[cs]el/i);
+});
+
+test('a pending draft times out only after 45 seconds visible and lets the queued draft open', async t => {
+  const f = await fixture(); t.after(f.dispose);
+  const message = require('../i18n').t('error.newChatTimeout');
+  let timedOut = false;
+  const first = assert.rejects(f.api.newSession(), { message }).then(() => { timedOut = true; });
+  await flush();
+  const waiting = f.tabs.at(-1).input.uri;
+  let visible = false;
+  f.api.titles.bindings.set(waiting.toString(), { isReady: () => false, isVisible: () => visible });
+  const count = f.tabs.length;
+  const queued = f.api.newSession();
+
+  await f.timers.tick(46000);
+  assert.equal(timedOut, false);
+  assert.equal(f.tabs.length, count);
+  visible = true;
+  await f.timers.tick(44900);
+  assert.equal(timedOut, false);
+  assert.equal(f.tabs.length, count);
+
+  await f.timers.tick(200);
+  await flush();
+  assert.equal(timedOut, true);
+  await first;
+  assert.equal(f.tabs.length, count + 1);
+  const next = f.tabs.at(-1).input.uri;
+  assert.notEqual(next.toString(), waiting.toString());
+  f.api.titles.bindings.set(next.toString(), { isReady: () => true });
+  await f.timers.tick(100);
+  assert.equal(await queued, next);
+});
+
+test('foreign resources stay out of the list and an unknown Codex editor is refused', async t => {
+  const f = await fixture(); t.after(f.dispose);
+  const local = f.tabs[0].input.uri;
+  const invalidTabs = [
+    new f.vscode.TabInputCustom({ ...local, scheme: 'file' }),
+    new f.vscode.TabInputCustom({ ...local, authority: 'foreign' }),
+    new f.vscode.TabInputCustom({ ...local, path: '/extension/unrelated' }),
+    Object.assign(new f.vscode.TabInputCustom(local), { viewType: 'other.editor' }),
+  ];
+  const expectedRows = (await f.api.provider.getChildren()).length;
+  f.tabs.push(...invalidTabs.map(input => ({ input, label: 'Foreign' })));
+  assert.equal((await f.api.provider.getChildren()).length, expectedRows);
+  f.vscode.extensions.getExtension = () => ({
+    isActive: true, packageJSON: { contributes: { customEditors: [{ viewType: 'changed.editor' }] } },
+  });
+  const expectedTabs = f.tabs.length;
+  assert.equal(await f.uriHandler.handleUri({ path: '/session/' + IDS[0] }), undefined);
+  assert.equal(f.notifications.length, 1);
+  assert.equal(f.tabs.length, expectedTabs);
+});
+
+test('a saved remote URI reuses its own row without binding a draft with the same UUID in its query', async t => {
+  const f = await fixture(); t.after(f.dispose);
+  const draft = await f.attach(0);
+  const id = IDS[0];
+  const remote = f.vscode.Uri.from({ scheme: 'openai-codex', authority: 'route', path: `/remote/${id}` });
+  await f.vscode.commands.executeCommand('vscode.openWith', remote);
+  const remoteTab = f.tabs.at(-1);
+  const count = f.tabs.length;
+  f.activateTab(0);
+
+  f.bridge.observe(f.owner, draft.panel.webview, { type: 'mcp-request', request: { method: 'thread/read', params: { threadId: id } } });
+  await flush();
+  const rows = await f.api.provider.getChildren();
+  const remoteRow = rows.find(row => row.key === remote.toString());
+  const draftRow = rows.find(row => row.key === draft.binding.key);
+  assert.equal(remoteRow?.id, id);
+  assert.equal(draftRow?.id, undefined);
+  assert.equal(draft.binding.id, undefined);
+  assert.equal((await f.api.history.getChildren()).some(row => row.id === id), false);
+
+  for (const session of [remoteRow, { id }]) {
+    f.activateTab(0);
+    assert.equal(await f.vscode.commands.executeCommand('codexSessionTabs.open', session), remote);
+    assert.equal(f.vscode.window.tabGroups.activeTabGroup.activeTab, remoteTab);
+    assert.equal(f.tabs.length, count);
+  }
+});
 
 test('selected hosted transport binds the actual extension: title, activity, history, dedup, close and saved identity', async t => {
   const f = await fixture(); t.after(f.dispose);

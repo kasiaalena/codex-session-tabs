@@ -59,6 +59,133 @@ test('only complete fresh evidence permits installation, and a verified recovery
   assert.deepEqual(await fs.readdir(f.manager.operations), []);
 });
 
+test('protection saves the exact installed version without installation and keeps an earlier verified recovery', async t => {
+  const f = await fixture(t);
+  let installed = f.profile.version;
+  f.manager.getInstalledVersion = async () => installed;
+  f.manager.confirmInstall = async () => assert.fail('Saving protection must not request installation consent');
+  assert.deepEqual(await f.manager.run(installed, undefined, { saveOnly: true }), { status: 'recovery-saved', version: installed });
+  const saved = await f.manager.recovery();
+  const receipt = await fs.readFile(f.receipt);
+  const approval = f.approvals.get(saved.helper);
+  assert.match(approval.receiptId, /^[a-f0-9-]{36}$/);
+  assert.equal(approval.receiptId, JSON.parse(receipt).receiptId);
+  assert.deepEqual(approval, { version: saved.version, sha256: saved.sha256, helper: saved.helper, receiptId: approval.receiptId });
+  assert.deepEqual(f.installs, []);
+
+  installed = '2.0.0';
+  f.manager.profiles.push({ ...f.profile, version: installed });
+  f.manager.download = async () => assert.fail('An earlier verified recovery must be kept');
+  assert.deepEqual(await f.manager.run(installed, undefined, { saveOnly: true }), { status: 'recovery-kept', version: '1.0.0' });
+  assert.deepEqual(await fs.readFile(f.receipt), receipt);
+  assert.deepEqual(await f.manager.recovery(), saved);
+  assert.deepEqual(f.approvals.get(saved.helper), approval);
+});
+
+test('protection refuses unsupported, changed, busy or cancelled state before writing its receipt', async t => {
+  const f = await fixture(t);
+  const firstDownload = f.manager.download;
+  const prepare = () => f.manager.run(f.profile.version, undefined, { saveOnly: true });
+  f.manager.download = async () => assert.fail('Protection began with invalid state');
+  f.manager.getInstalledVersion = async () => f.profile.version;
+  f.profile.managedInstallVerified = false;
+  await assert.rejects(prepare(), /Встроенная установка/);
+  f.profile.managedInstallVerified = true;
+  f.profile.packageRestoreVerified = false;
+  await assert.rejects(prepare(), /Сохранение резервной копии недоступно/);
+  f.profile.packageRestoreVerified = true;
+  f.manager.getInstalledVersion = async () => '0.9.0';
+  await assert.rejects(prepare(), /Установленная версия Codex изменилась/);
+  f.manager.getInstalledVersion = async () => f.profile.version;
+  f.setBusy(true);
+  await assert.rejects(prepare(), /Дождись завершения/);
+  f.setBusy(false);
+  const earlyAbort = new AbortController();
+  earlyAbort.abort();
+  await assert.rejects(f.manager.run(f.profile.version, earlyAbort.signal, { saveOnly: true }), { name: 'AbortError' });
+  f.manager.download = firstDownload;
+
+  const cached = path.join(f.manager.storage, `${sha('tested patched bytes')}.vsix`);
+  const open = fs.open;
+  for (const kind of ['version', 'build', 'busy', 'cancel']) {
+    let reachedCopy = false;
+    const abort = new AbortController();
+    fs.open = async (file, flags, ...args) => {
+      if (file === cached && typeof flags === 'number' && !reachedCopy) {
+        reachedCopy = true;
+        if (kind === 'version') f.manager.getInstalledVersion = async () => '2.0.0';
+        if (kind === 'build') await fs.writeFile(path.join(f.helper, 'update-core.js'), 'changed');
+        if (kind === 'busy') f.setBusy(true);
+        if (kind === 'cancel') abort.abort();
+      }
+      return open(file, flags, ...args);
+    };
+    try { await assert.rejects(f.manager.run(f.profile.version, abort.signal, { saveOnly: true })); }
+    finally { fs.open = open; }
+    assert.equal(reachedCopy, true, kind);
+    await assert.rejects(fs.access(f.receipt), { code: 'ENOENT' });
+    assert.equal(f.approvals.size, 0);
+    assert.deepEqual(f.installs, []);
+    f.manager.getInstalledVersion = async () => f.profile.version;
+    f.setBusy(false);
+    await fs.writeFile(path.join(f.helper, 'update-core.js'), 'fixture');
+    await fs.unlink(cached);
+  }
+});
+
+test('protection publishes its receipt last and a cancelled attempt cannot use a stale matching approval or receipt', async t => {
+  const f = await fixture(t);
+  f.manager.getInstalledVersion = async () => f.profile.version;
+  const build = await helperHash(f.helper);
+  const stale = { version: f.profile.version, sha256: sha('tested patched bytes'), helper: build };
+  for (const orphan of ['approval', 'receipt']) {
+    await fs.mkdir(f.manager.storage, { recursive: true });
+    f.approvals.clear();
+    if (orphan === 'approval') f.approvals.set(build, stale);
+    else await fs.writeFile(f.receipt, JSON.stringify(stale));
+    const abort = new AbortController();
+    f.manager.recoveryApproval.save = async record => {
+      f.approvals.set(record.helper, record);
+      assert.equal(await f.manager.recovery(), undefined, 'Neither side of an earlier attempt may activate a new recovery');
+      abort.abort();
+    };
+    await assert.rejects(f.manager.run(f.profile.version, abort.signal, { saveOnly: true }), { name: 'AbortError' });
+    assert.equal(await f.manager.recovery(), undefined);
+    if (orphan === 'approval') await assert.rejects(fs.access(f.receipt), { code: 'ENOENT' });
+    else assert.deepEqual(JSON.parse(await fs.readFile(f.receipt, 'utf8')), stale);
+  }
+  assert.deepEqual(f.installs, []);
+});
+
+test('protection requires exact approval and verifies the published recovery on readback', async t => {
+  const f = await fixture(t);
+  f.manager.getInstalledVersion = async () => f.profile.version;
+  f.manager.recoveryApproval.save = async record => f.approvals.set(record.helper, { ...record, sha256: '0'.repeat(64) });
+  await assert.rejects(f.manager.run(f.profile.version, undefined, { saveOnly: true }), /Не удалось подтвердить сохранённую копию/);
+  await assert.rejects(fs.access(f.receipt), { code: 'ENOENT' });
+  assert.equal(await f.manager.recovery(), undefined);
+  f.manager.recoveryApproval.save = async record => f.approvals.set(record.helper, record);
+  const rename = fs.rename;
+  try {
+    fs.rename = async (from, to) => {
+      await rename(from, to);
+      if (to === f.receipt) f.approvals.clear();
+    };
+    await assert.rejects(f.manager.run(f.profile.version, undefined, { saveOnly: true }), /Не удалось подтвердить сохранённую копию/);
+  } finally { fs.rename = rename; }
+  await assert.rejects(fs.access(f.receipt), { code: 'ENOENT' });
+  try {
+    fs.rename = async (from, to) => {
+      await rename(from, to);
+      if (to === f.receipt) f.setBusy(true);
+    };
+    await assert.rejects(f.manager.run(f.profile.version, undefined, { saveOnly: true }), /Дождись завершения/);
+  } finally { fs.rename = rename; }
+  await assert.rejects(fs.access(f.receipt), { code: 'ENOENT' });
+  assert.equal(await f.manager.recovery(), undefined);
+  assert.deepEqual(f.installs, []);
+});
+
 test('unknown version and tampered download never reach candidate execution', async t => {
   const f = await fixture(t);
   f.manager.prepare = async () => assert.fail('Unapproved bytes were executed');

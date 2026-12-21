@@ -111,6 +111,7 @@ async function run() {
     assert.ok(binding.getIcon().light.path.endsWith('blossom-black.svg'));
     report.checks.acknowledgement = true;
     report.success = true;
+  // Return the result to VS Code’s test runner so it can shut down its own instance.
   } catch (error) { report.error = error.stack || String(error); throw error; }
   finally { report.finished = true; report.elapsedMs = Date.now() - started; save(); }
 }

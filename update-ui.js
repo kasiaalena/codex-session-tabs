@@ -9,16 +9,18 @@ const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { UpdateManager, inspectInstalled, profileFor, readInstalledVersion, atomicJson } = require('./update-core');
 
-function runChild(command, args, { env, signal, timeout = 180000, resultReady } = {}) {
+function runChild(command, args, { env, signal, timeout = 180000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { env, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
-    let output = '', failure = '', finished = false, reported = false, stopping = false, forced, polling;
+    let output = '', failure = '', finished = false, stopping = false, forced;
     const kill = name => { try { process.kill(-child.pid, name); } catch { child.kill(name); } };
     const stop = () => {
       if (stopping || finished) return;
       stopping = true;
       kill('SIGTERM');
-      forced = setTimeout(() => kill('SIGKILL'), 1500);
+      forced = setTimeout(() => {
+        if (!finished && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      }, 1500);
     };
     const timer = timeout === null ? undefined : setTimeout(() => { failure = t('update.timeout'); stop(); }, timeout);
     signal?.addEventListener('abort', stop, { once: true });
@@ -27,28 +29,14 @@ function runChild(command, args, { env, signal, timeout = 180000, resultReady } 
     child.stderr.on('data', () => {});
     const complete = error => {
       if (finished) return; finished = true;
-      // The disposable process group can include an app-server after the main
-      // test window exits. Never leave those children behind after cancellation
-      // or after a final report has ended the isolated test.
-      if (stopping) kill('SIGKILL');
-      clearTimeout(timer); clearTimeout(forced); clearTimeout(polling); signal?.removeEventListener('abort', stop);
+      clearTimeout(timer); clearTimeout(forced); signal?.removeEventListener('abort', stop);
       if (signal?.aborted) reject(new Error(t('update.cancelled')));
       else if (failure) reject(new Error(failure));
-      else if (error && !reported) reject(error); else resolve(output);
+      else if (error) reject(error); else resolve(output);
     };
     child.once('error', () => complete(new Error(t('update.launchFailed'))));
-    child.once('exit', code => complete(code === 0 ? undefined : new Error(failure || t('update.checkFailed'))));
-    const poll = async () => {
-      let ready = false;
-      try { ready = await resultReady(); } catch { /* The report may not exist yet. */ }
-      if (finished || stopping) return;
-      if (ready === true) {
-        reported = true;
-        clearTimeout(timer);
-        stop();
-      } else polling = setTimeout(poll, 150);
-    };
-    if (resultReady) polling = setTimeout(poll, 150);
+    child.once('exit', (code, exitSignal) => complete(code === 0 && !exitSignal
+      ? undefined : new Error(t('update.checkFailed'))));
     if (signal?.aborted) stop();
   });
 }
@@ -68,6 +56,16 @@ function confirmationMessage(version, restoring, profile, installed) {
   const message = t(key, { version, installed });
   const previewText = previewNotice(profile);
   return previewText ? `${message} ${previewText}` : message;
+}
+
+const compareVersions = new Intl.Collator('en', { numeric: true }).compare;
+const officialCodexPackages = 'https://marketplace.visualstudio.com/_apis/public/gallery/publishers/OpenAI/vsextensions/chatgpt/';
+
+function isPinnedInstallProfile(profile) {
+  return profile.platform === 'darwin-arm64' && profile.managedInstallVerified === true
+    && typeof profile.version === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(profile.version)
+    && typeof profile.vsixSha256 === 'string' && /^[a-f0-9]{64}$/.test(profile.vsixSha256)
+    && profile.url === `${officialCodexPackages}${profile.version}/vspackage?targetPlatform=darwin-arm64`;
 }
 
 function activateUpdates(context, output, isBusy) {
@@ -109,54 +107,61 @@ function activateUpdates(context, output, isBusy) {
     probe: async (candidate, job, evidence, signal) => {
       const parent = testMode && process.env.CODEX_TABS_LAB_PROFILES || os.tmpdir();
       await fs.mkdir(parent, { recursive: true });
-      const run = await fs.mkdtemp(path.join(parent, 'cst-'));
-      const userData = path.join(run, 'u');
-      if (Buffer.byteLength(path.join(userData, '1.14-main.sock')) > 100) throw new Error(t('update.longPath'));
-      await fs.mkdir(path.join(userData, 'User'), { recursive: true });
-      await fs.mkdir(path.join(run, 'c'));
-      await fs.writeFile(path.join(userData, 'User/settings.json'), JSON.stringify({
-        'extensions.autoUpdate': 'off', 'extensions.autoCheckUpdates': false,
-        'update.mode': 'none', 'telemetry.telemetryLevel': 'off',
-        'workbench.startupEditor': 'none', 'window.restoreWindows': 'none',
-      }));
-      // VS Code needs a short disposable profile path for its socket. The
-      // staged package, candidate tree and probe evidence stay in the private job.
-      const reportFile = path.join(job, 'probe-report.json');
-      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-        ['HOME', 'USER', 'LOGNAME', 'PATH', 'SHELL', 'TMPDIR', 'LANG', 'LC_ALL', '__CF_USER_TEXT_ENCODING'].includes(key)));
-      Object.assign(env, { CODEX_HOME: path.join(run, 'c'), CODEX_TABS_PROBE: '1',
-        CODEX_TABS_PROBE_REPORT: reportFile, CODEX_TABS_PROBE_VENDOR: candidate.vendor,
-        CODEX_TABS_PROBE_USER_DATA: userData, CODEX_TABS_PROBE_HELPER: helper,
-        CODEX_TABS_PROBE_EVIDENCE: JSON.stringify(evidence) });
-      const macos = path.resolve(vscode.env.appRoot, '../../MacOS');
-      const names = await fs.readdir(macos);
-      const binary = names.find(name => name === 'Code') || names.find(name => name === 'Electron');
-      if (!binary) throw new Error(t('update.binaryMissing'));
+      const userData = await fs.mkdtemp(path.join(parent, 'q'));
+      let failed = false;
       try {
+        // Keep the disposable VS Code profile short enough for its socket. The
+        // staged package and probe evidence stay in the private job.
+        if (Buffer.byteLength(path.join(userData, '1.14-main.sock')) > 100) throw new Error(t('update.longPath'));
+        await fs.mkdir(path.join(userData, 'User'), { recursive: true });
+        const codexHome = path.join(userData, 'c');
+        await fs.mkdir(codexHome);
+        await fs.writeFile(path.join(userData, 'User/settings.json'), JSON.stringify({
+          'extensions.autoUpdate': 'off', 'extensions.autoCheckUpdates': false,
+          'update.mode': 'none', 'telemetry.telemetryLevel': 'off',
+          'workbench.startupEditor': 'none', 'window.restoreWindows': 'none',
+        }));
+        const reportFile = path.join(job, 'probe-report.json');
+        const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+          ['HOME', 'USER', 'LOGNAME', 'PATH', 'SHELL', 'TMPDIR', 'LANG', 'LC_ALL', '__CF_USER_TEXT_ENCODING'].includes(key)));
+        Object.assign(env, { CODEX_HOME: codexHome, CODEX_TABS_PROBE: '1',
+          CODEX_TABS_PROBE_REPORT: reportFile, CODEX_TABS_PROBE_VENDOR: candidate.vendor,
+          CODEX_TABS_PROBE_USER_DATA: userData, CODEX_TABS_PROBE_HELPER: helper,
+          CODEX_TABS_PROBE_EVIDENCE: JSON.stringify(evidence) });
+        const macos = path.resolve(vscode.env.appRoot, '../../MacOS');
+        const names = await fs.readdir(macos);
+        const binary = names.find(name => name === 'Code') || names.find(name => name === 'Electron');
+        if (!binary) throw new Error(t('update.binaryMissing'));
+        let report;
         try { await runChild(path.join(macos, binary), ['--new-window', '--user-data-dir=' + userData,
+          '--shared-data-dir=' + path.resolve(userData, 'shared'),
           '--extensions-dir=' + candidate.extensionsDir, '--extensionDevelopmentPath=' + helper,
           '--extensionTestsPath=' + path.join(helper, 'test/update-probe.js'),
           '--skip-welcome', '--skip-release-notes', '--disable-updates',
           // A background/covered test window must continue loading its renderer.
           // These Chromium scheduling flags apply only to the disposable process.
           '--disable-renderer-backgrounding', '--disable-background-timer-throttling',
-          '--disable-backgrounding-occluded-windows'], { env, signal, timeout: 110000,
-          resultReady: async () => {
-            const report = JSON.parse(await fs.readFile(reportFile, 'utf8'));
-            // This only ends the disposable process. UpdateManager independently
-            // requires this attempt's version, build, successful UI checks and
-            // unchanged package/tree hashes before saving or installing anything.
-            return report.finished === true;
-          } }); }
+          '--disable-backgrounding-occluded-windows'], { env, signal, timeout: 110000 }); }
         finally {
           try {
-            const evidence = JSON.parse(await fs.readFile(reportFile, 'utf8'));
-            await atomicJson(path.join(storage, 'last-probe.json'), evidence);
-            if (evidence.error) output.appendLine(t('log.probe', { message: evidence.error }));
+            report = JSON.parse(await fs.readFile(reportFile, 'utf8'));
+            await atomicJson(path.join(storage, 'last-probe.json'), report);
+            if (report?.error) output.appendLine(t('log.probe', { message: report.error }));
           } catch { /* Missing report is a failed probe, never success. */ }
         }
-        return JSON.parse(await fs.readFile(reportFile, 'utf8'));
-      } finally { await fs.rm(run, { recursive: true, force: true }); }
+        if (report?.finished !== true || report.attempt !== evidence.attempt
+          || report.helper !== evidence.helper || report.version !== evidence.version) {
+          throw new Error(t('update.probeFailed'));
+        }
+        // UpdateManager also verifies success, every UI check and the package again.
+        return report;
+      } catch (error) {
+        failed = true;
+        throw error;
+      } finally {
+        try { await fs.rm(userData, { recursive: true, force: true }); }
+        catch (error) { if (!failed) throw error; }
+      }
     },
     install: async (file, version) => {
       const before = vscode.extensions.getExtension('openai.chatgpt')?.extensionPath;
@@ -200,30 +205,73 @@ function activateUpdates(context, output, isBusy) {
     vscode.window.showInformationMessage(message, label)
       .then(action => { if (action === label) return vscode.commands.executeCommand('workbench.action.reloadWindow'); }, () => {});
   };
-  const run = async restoring => {
+  const canSetupRecovery = state => {
+    const profile = profileFor(profiles, state.version);
+    return state.integrity === true && ['ready', 'tabs-unverified'].includes(state.status)
+      && profile?.managedInstallVerified === true && profile.packageRestoreVerified === true;
+  };
+  const run = async ({ restoring = false, setupVersion, targetVersion, expectedInstalled } = {}) => {
     requireLocalMac();
     if (pendingReload) throw new Error(t('health.reload'));
     return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
-      title: restoring ? t('update.progressRestore') : t('update.progressCheck'), cancellable: !restoring },
+      title: setupVersion ? t('update.progressSetup', { version: setupVersion })
+        : restoring ? t('update.progressRestore') : t('update.progressCheck'), cancellable: !restoring },
     async (_progress, token) => {
       const abort = new AbortController();
       const cancel = token.onCancellationRequested(() => abort.abort());
       try {
+        if (setupVersion) {
+          const result = await manager.run(setupVersion, abort.signal, { saveOnly: true });
+          const message = result.status === 'recovery-kept' ? 'update.setupKept' : 'update.setupSaved';
+          vscode.window.showInformationMessage(t(message, { version: result.version }));
+          return result;
+        }
         if (!restoring) {
-          const release = testMode && process.env.CODEX_TABS_LAB_OFFICIAL
-            ? { latest: profiles.find(profile => profile.managedInstallVerified === true)?.version }
-            : await latestStable(helper, abort.signal);
-          if (profileFor(profiles, release.latest)?.managedInstallVerified !== true) {
-            await vscode.window.showInformationMessage(t('update.latestUnsupported', { version: release.latest }));
-            return { status: 'unsupported', version: release.latest };
+          if (!targetVersion) {
+            const release = testMode && process.env.CODEX_TABS_LAB_OFFICIAL
+              ? { latest: profiles.find(profile => profile.managedInstallVerified === true)?.version }
+              : await latestStable(helper, abort.signal);
+            if (profileFor(profiles, release.latest)?.managedInstallVerified !== true) {
+              vscode.window.showInformationMessage(t('update.latestUnsupported', { version: release.latest }));
+              return { status: 'unsupported', version: release.latest };
+            }
+            targetVersion = release.latest;
           }
           abort.signal.throwIfAborted();
-          const result = await manager.run(release.latest, abort.signal);
+          const result = await manager.run(targetVersion, abort.signal, { expectedInstalled });
           return afterPackageChange(result);
         }
         return afterPackageChange(await manager.restore());
       } finally { cancel.dispose(); }
     });
+  };
+  const chooseVerifiedInstall = async () => {
+    requireLocalMac();
+    if (pendingReload) throw new Error(t('health.reload'));
+    if (isBusy()) throw new Error(t('update.waitForReplies'));
+    const installed = await installedVersion();
+    const pinned = profiles.filter(isPinnedInstallProfile);
+    const eligible = pinned.filter(profile => installed === null || compareVersions(profile.version, installed) >= 0);
+    if (!eligible.length) {
+      vscode.window.showInformationMessage(pinned.length
+        ? t('update.verifiedInstallOlder', { installed })
+        : t('update.verifiedInstallUnavailable'));
+      return { status: 'unavailable' };
+    }
+    const choices = eligible.sort((a, b) => compareVersions(b.version, a.version)).map(({ version }) => ({
+      label: version,
+      version,
+      description: t(version === installed ? 'update.verifiedInstallReinstall' : 'action.install'),
+      detail: t('update.verifiedInstallOfficial'),
+    }));
+    const selected = await vscode.window.showQuickPick(choices, {
+      title: t('update.chooseVerifiedInstall'),
+      placeHolder: installed === null ? t('health.missing') : t('update.verifiedInstallCurrent', { installed }),
+    });
+    const choice = choices.find(item => item.version === selected?.version);
+    if (!choice) return { status: 'cancelled' };
+    if (await installedVersion() !== installed) throw new Error(t('update.verifiedInstallChanged'));
+    return run({ targetVersion: choice.version, expectedInstalled: installed });
   };
   const afterPackageChange = async result => {
     await check();
@@ -277,6 +325,7 @@ function activateUpdates(context, output, isBusy) {
     catch (error) { const message = errorText(error); output.appendLine(t('log.update', { message })); vscode.window.showErrorMessage(message); return { status: 'error', message }; }
   };
   async function check() {
+    if (vscode.env?.remoteName) return last = { status: 'remote', message: t('update.macOnly') };
     if (checking) return checking;
     checking = (async () => {
       const vendor = vscode.extensions.getExtension('openai.chatgpt');
@@ -303,10 +352,12 @@ function activateUpdates(context, output, isBusy) {
           const restore = await manager.recovery();
           const label = t('action.restoreCodex');
           vscode.window.showWarningMessage(last.message, ...(restore ? [label] : []))
-            .then(action => { if (restore && action === label) return safe(() => run(true))(); }, () => {});
-        } else if (last.status === 'ready' && profile?.managedInstallVerified === true && !await manager.recovery()) {
-          vscode.window.showInformationMessage(t('update.setupNotice'), t('action.setup'))
-            .then(action => { if (action) return safe(() => run(false))(); }, () => {});
+            .then(action => { if (restore && action === label) return safe(() => run({ restoring: true }))(); }, () => {});
+        } else if (canSetupRecovery(last) && !await manager.recovery()) {
+          const { version } = last;
+          const label = t('action.setup');
+          vscode.window.showInformationMessage(t('update.setupNotice', { version }), label)
+            .then(action => { if (action === label) return safe(() => run({ setupVersion: version }))(); }, () => {});
         }
       }
       return last;
@@ -315,24 +366,33 @@ function activateUpdates(context, output, isBusy) {
   }
   context.subscriptions.push(bar,
     vscode.commands.registerCommand('codexSessionTabs.attach', safe(runAttach)),
-    vscode.commands.registerCommand('codexSessionTabs.checkUpdate', safe(() => run(false))),
-    vscode.commands.registerCommand('codexSessionTabs.restoreCodex', safe(() => run(true))),
+    vscode.commands.registerCommand('codexSessionTabs.checkUpdate', safe(run)),
+    vscode.commands.registerCommand('codexSessionTabs.installVerified', safe(chooseVerifiedInstall)),
+    vscode.commands.registerCommand('codexSessionTabs.restoreCodex', safe(() => run({ restoring: true }))),
     vscode.commands.registerCommand('codexSessionTabs.updateStatus', async () => {
       const state = await check();
+      if (state.status === 'remote') {
+        vscode.window.showInformationMessage(state.message);
+        return state;
+      }
       const checkLabel = t('action.checkUpdate'), restoreLabel = t('action.restore');
-      const attachLabel = t('action.attach');
+      const attachLabel = t('action.attach'), setupLabel = t('action.setup');
       const profile = profileFor(profiles, state.version);
       const actions = [];
       if (profile?.attachVerified === true && ['adapter-missing', 'previous-attachment'].includes(state.status)) actions.push(attachLabel);
       if (profile?.managedInstallVerified === true && state.status !== 'reload-required') actions.push(checkLabel);
-      if (state.status !== 'reload-required' && await manager.recovery()) actions.push(restoreLabel);
+      if (state.status !== 'reload-required') {
+        if (await manager.recovery()) actions.push(restoreLabel);
+        else if (canSetupRecovery(state)) actions.push(setupLabel);
+      }
       const showStatus = ['ready', 'reload-required', 'tabs-unverified'].includes(state.status)
         ? vscode.window.showInformationMessage : vscode.window.showWarningMessage;
       const action = await showStatus(state.message, ...actions);
       if (!actions.includes(action)) return state;
       if (action === attachLabel) return safe(runAttach)();
-      if (action === checkLabel) return safe(() => run(false))();
-      if (action === restoreLabel) return safe(() => run(true))();
+      if (action === checkLabel) return safe(run)();
+      if (action === restoreLabel) return safe(() => run({ restoring: true }))();
+      if (action === setupLabel) return safe(() => run({ setupVersion: state.version }))();
       return state;
     }),
     vscode.extensions.onDidChange(() => check().catch(error => output.appendLine(error.message))),

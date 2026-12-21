@@ -173,13 +173,13 @@ print('rollback restored bytes')`;
 });
 
 
-test('the new public profile stays pending until the exact public artifact is checked', async () => {
+test('26.1117 permits checked attachment, installation and recovery without claiming live tab acceptance', async () => {
   const profiles = JSON.parse(await fs.readFile(path.join(root, 'compatibility.json'), 'utf8'));
   const candidate = profiles.find(profile => profile.version === version);
   assert.equal(candidate.tabsVerified, false);
   assert.equal(candidate.attachVerified, true);
-  assert.equal(candidate.managedInstallVerified, false);
-  assert.equal(candidate.packageRestoreVerified, false);
+  assert.equal(candidate.managedInstallVerified, true);
+  assert.equal(candidate.packageRestoreVerified, true);
   assert.equal(candidate.runtimeVerified, undefined);
   assert.equal(candidate.runtimeVerificationScope, undefined);
   assert.equal(candidate.liveTurnVerified, false);
@@ -190,12 +190,15 @@ test('the new public profile stays pending until the exact public artifact is ch
   assert.doesNotMatch(launcher, /use-inmemory-secretstorage|runtime-candidate/);
 });
 
-test('the 26.1120 Preview enables manual attachment only', () => {
+test('26.1120 permits checked attachment, installation and recovery without claiming live tab acceptance', () => {
   const profile = require('../compatibility.json').find(profile => profile.version === nextVersion);
   assert.equal(profile.platform, 'darwin-arm64');
   assert.equal(profile.attachVerified, true);
-  for (const key of ['tabsVerified', 'managedInstallVerified', 'packageRestoreVerified',
-    'liveTurnVerified', 'backgroundReadyBeforeSelectionVerified']) assert.equal(profile[key], false, key);
+  assert.equal(profile.managedInstallVerified, true);
+  assert.equal(profile.packageRestoreVerified, true);
+  for (const key of ['tabsVerified', 'liveTurnVerified', 'backgroundReadyBeforeSelectionVerified']) {
+    assert.equal(profile[key], false, key);
+  }
   assert.equal(profile.renderer, null);
   assert.equal(profile.preview, true);
   assert.equal(profile.runtimeVerified, undefined);
@@ -379,6 +382,52 @@ test('the public 0.4.5 VSIX attaches to exact Codex 26.1120 and restores the ori
   const f = await genuineFixture(t, nextVersion, genuineNext, 'extension/out/extension.js', true);
   const exact = await packagedHelper(f, await fs.readFile(releaseCompanion));
   await checkExactAttachment(exact);
+});
+
+test('exact old and new Codex files produce distinct localized health states without activating Codex', async t => {
+  if (!genuineOld || !genuineNext || !releaseCompanion) return t.skip('Supply both genuine archives and the exact public candidate.');
+  const { setLanguage, t: message } = require('../i18n');
+  const helperArchive = await fs.readFile(releaseCompanion);
+  for (const name of ['update-core.js', 'translations/en.json', 'translations/ru.json']) {
+    assert.deepEqual(zipMember(helperArchive, 'extension/' + name), await fs.readFile(path.join(root, name)));
+  }
+  const old = await genuineFixture(t, '26.1021.22027', genuineOld, 'extension/out/extension.js', true);
+  const recent = await genuineFixture(t, nextVersion, genuineNext, 'extension/out/extension.js', true);
+  const profiles = [old.profile, recent.profile];
+  const capture = async folder => inspectInstalled(folder, profiles, root);
+  try {
+    for (const language of ['en', 'ru']) {
+      setLanguage(language);
+      assert.deepEqual(await capture(undefined), { status: 'missing', message: message('health.missing') });
+      for (const fixture of [old, recent]) {
+        assert.deepEqual(await capture(fixture.directory), {
+          status: 'adapter-missing', version: fixture.profile.version, message: message('health.adapterMissing'),
+        });
+        fixture.attach();
+      }
+      assert.deepEqual(await capture(old.directory), {
+        status: 'ready', version: old.profile.version, integrity: true,
+        message: message('health.ready', { version: old.profile.version }),
+      });
+      assert.deepEqual(await capture(recent.directory), {
+        status: 'tabs-unverified', version: recent.profile.version, integrity: true,
+        message: message('health.tabsUnverified', { version: recent.profile.version }),
+      });
+      const manifestPath = path.join(recent.directory, 'package.json');
+      const manifest = await fs.readFile(manifestPath);
+      await fs.writeFile(manifestPath, JSON.stringify({ ...JSON.parse(manifest), version: '99.0.0' }));
+      assert.deepEqual(await capture(recent.directory), {
+        status: 'unsupported', version: '99.0.0', message: message('health.unsupported', { version: '99.0.0' }),
+      });
+      await fs.writeFile(manifestPath, manifest);
+      for (const fixture of [old, recent]) {
+        fixture.execute('--restore');
+        assert.equal((await capture(fixture.directory)).status, 'adapter-missing');
+      }
+    }
+  } finally {
+    setLanguage('ru');
+  }
 });
 
 test('disabling attachment for the 26.1120 fixture refuses to write the genuine file', async t => {
